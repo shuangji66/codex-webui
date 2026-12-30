@@ -318,9 +318,170 @@ wire_api = "responses"
 声明，UI 要按 `supportedReasoningEfforts` 渲染。ccweb 的「档位 = 默认 + 模型声明的档位」两级
 菜单可以直接照搬。
 
-## 7. 值得做成开关的参数
+## 7. 扩展体系（MCP / Skills / Plugins / Hooks）
 
-### 7.1 三层
+codex 有四块扩展，**都有 CLI 子命令 + app-server 协议方法**（不用像 ccweb 那样自己扫盘 / 读配置）。
+
+### 7.1 MCP 服务器
+
+**CLI**：`codex mcp list | get | add | remove | login | logout`
+
+```bash
+codex mcp add testmcp -- /bin/echo hello                    # stdio
+codex mcp add httpmcp --url https://example.com/mcp \
+  --bearer-token-env-var MY_MCP_TOKEN                       # streamable HTTP
+```
+
+写进 `config.toml`（实测）：
+
+```toml
+[mcp_servers.testmcp]
+command = "/bin/echo"
+args = ["hello"]
+
+[mcp_servers.httpmcp]
+url = "https://example.com/mcp"
+bearer_token_env_var = "MY_MCP_TOKEN"
+```
+
+`mcp add` 还有 `--env KEY=VALUE`、`--oauth-client-id`、`--oauth-client-secret`、
+`--oauth-client-registration <AUTO|CIMD|DCR>`。
+
+**协议**：
+
+| 方法 | 用途 |
+|---|---|
+| `mcpServerStatus/list` | 列 server + 状态 + 工具目录（**实测**返回 `name`、`runtimeStatus`、`httpOrigin`/`httpUrl`、`pluginId`、`serverInfo`、`serverCapabilities`、`tools{}`、`toolsError`、`resources`、`resourceTemplates`、`authStatus`） |
+| `config/mcpServer/reload` | 重新加载配置 |
+| `mcpServer/oauth/login` | OAuth 登录 |
+| `mcpServer/tool/call` | 直接调工具 |
+| `mcpServer/resource/read` | 读资源 |
+
+状态枚举：`McpServerConnectionStatus` = `notStarted` / `starting` / `connected` /
+`authenticationRequired` / `failed` / `cancelled` / `disabled`；
+`McpAuthStatus` = `unknown` / `unsupported` / `notLoggedIn` / `bearerToken` / `oAuth`。
+
+**实测：`mcpServerStatus/list` 会真的去连 server**（我加了个假 server，返回的是
+`toolsError: "MCP startup failed: handshaking with MCP server failed: ... Broken pipe"`；
+HTTP 那个返回 `"Environment variable MY_MCP_TOKEN ... is not set"`），**慢**（十几秒才回）。
+→ **要异步**，不能阻塞首屏。配合 `mcpServer/startupStatus/updated` 通知
+（`starting` / `ready` / `failed` / `cancelled`，带 `durationMs`、`error`、
+`failureReason: reauthenticationRequired`）。ccweb 的 MCP 页是读配置文件（不连），所以快——
+这个差异要注意。
+
+**和 ccweb 对照**：ccweb 的 MCP 页走 `/api/mcp`（自己读 claude 配置）；
+`bearer_token_env_var` **只存环境变量名不存密钥**，比 ccweb 的「掩码 + 保存还原」更干净。
+
+### 7.2 Skills
+
+**目录**：`$CODEX_HOME/skills/`（实测有 `.system/` 下的 7 个内置：`create-statusline`、
+`imagegen`、`openai-docs`、`review-agent`、`skill-creator`、`skill-installer`、
+`match-settings-to-the-task`）。
+
+**协议**：
+
+| 方法 | 用途 |
+|---|---|
+| `skills/list` | `{cwds: [...], forceReload}` → `[{cwd, skills: [{name, description, interface, path, scope, enabled, pluginId}]}]` |
+| `skills/config/write` | `{enabled, name, path}` 启用/禁用 |
+| `skills/extraRoots/set` | `{extraRoots[]}` 加额外技能根目录 |
+
+**实测**：每个 skill 带 `scope`（`user` / `repo` / `system` / `admin`）、`enabled`、`pluginId`、
+`interface`（`displayName`、`shortDescription`、`iconSmall`/`iconLarge`、`defaultPrompt`）。
+还有 `skills/changed` 通知。
+
+**和 ccweb 对照**：ccweb 的技能中心是 `/api/skills`（自己扫 SKILL.md）；codex 有
+`skills/list` + `skills/config/write`，**不用扫盘**。
+
+### 7.3 Plugins（codex 独有，claude 没有对应物）
+
+**CLI**：`codex plugin add | list | remove | marketplace add|list|upgrade|remove`
+
+**协议**：
+
+| 方法 | 用途 |
+|---|---|
+| `plugin/list` | `{cwds?, forceRefetch?, marketplaceKinds?}` → `{marketplaces[], marketplaceLoadErrors[], featuredPluginIds[]}` |
+| `plugin/installed` | 已安装的 |
+| `plugin/read` | 详情（`PluginDetail`：`apps`、`hooks`、`mcpServers`、`skills`、`onboardingSkill`、`scheduledTasks`、`appTemplates`） |
+| `plugin/install` | `{pluginName, marketplacePath?, remoteMarketplaceName?}` |
+| `plugin/uninstall` | `{pluginId}` |
+| `plugin/reconcile` | 对账（bundle / 安装态变更） |
+| `plugin/skill/read` | 读插件里的 skill |
+| `marketplace/add|remove|upgrade` | 管理 marketplace |
+| `plugin/share/*` | save / list / checkout / delete / updateTargets |
+
+**插件源**（`PluginSource`）：`local{path}` / `git{url, refName, sha, path}` /
+`npm{package, registry, version}` / `remote`。
+
+**marketplace 种类**（`PluginListMarketplaceKind`）：`local` / `vertical` /
+`workspace-directory` / `shared-with-me` / `created-by-me-remote`。
+
+**feature flag**：`plugins`（stable true）、`remote_plugin`（stable true）、
+`plugin_sharing`（stable true）、`recommended_plugins`（stable **false**）。
+
+**实测**：空环境 `plugin/list` → `{marketplaces: [], marketplaceLoadErrors: [], featuredPluginIds: []}`。
+
+### 7.4 Hooks
+
+**协议**：`hooks/list`（`{cwds}` 或 `{threadId}`）→ `HooksListEntry{cwd, hooks[], errors[], warnings[]}`。
+实测空环境返回 `{data: [{cwd, hooks: [], warnings: [], errors: []}]}`。
+
+**14 个事件名**（`HookEventName`）：
+
+```
+preModelRequest, postModelRequest, preToolUse, permissionRequest,
+postToolUse, preCompact, postCompact, sessionStart, sessionEnd,
+userPromptSubmit, subagentStart, subagentStop, stop, interrupt
+```
+
+**来源**（`HookSource`）：`system` / `user` / `project` / `mdm` / `sessionFlags` / `plugin` /
+`cloudRequirements` / `cloudManagedConfig` / `legacyManagedConfigFile` /
+`legacyManagedConfigMdm` / `unknown`。
+
+**信任状态**（`HookTrustStatus`）：`managed` / `untrusted` / `trusted` / `modified`
+（对应 CLI 的 `--dangerously-bypass-hook-trust`）。
+
+**运行时通知**：`hook/started`、`hook/completed`（带 `HookRunSummary`：`eventName`、
+`executionMode`、`handlerType`、`scope`、`source`、`sourcePath`、`status`、`durationMs`、
+`entries[]`、`displayOrder`…）。
+
+**feature flag**：`hooks`（stable true）。
+
+**和 ccweb 对照**：ccweb 没有 hook 管理页（坑库里只提到过 claude 的 PreToolUse `defer`）。
+codex 有 `hooks/list` + 两个通知，可以做一个 Hook 页。
+
+### 7.5 其它扩展相关方法
+
+| 类 | 方法 |
+|---|---|
+| 工具搜索 | `fuzzyFileSearch`（+ `fuzzyFileSearch/sessionUpdated` / `sessionCompleted`） |
+| 外部 agent 配置导入 | `externalAgentConfig/detect`、`externalAgentConfig/import`、`import/readHistories`、`import/recordHistory`（+ `import/completed` / `import/progress`） |
+| 配置 | `config/read`、`config/value/write`、`config/batchWrite`、`configRequirements/read`、`configWarning` 通知 |
+| 特性开关 | `experimentalFeature/list`、`experimentalFeature/enablement/set` |
+| 账户 | `account/*`（login / logout / rateLimits / usage / gatewayOAuth / workspaceMessages / securitySetup） |
+| 反馈 | `feedback/save`、`feedback/upload` |
+| 应用 | `app/list`、`app/read`、`app/installed` |
+| 文件系统 | `fs/readFile`、`fs/writeFile`、`fs/readDirectory`、`fs/createDirectory`、`fs/remove`、`fs/copy`、`fs/getMetadata`、`fs/watch`、`fs/unwatch` |
+
+### 7.6 对 webui 的意义：ccweb 功能区几乎都有协议对应
+
+| ccweb 功能区 | codex 协议 |
+|---|---|
+| 模型页 | `model/list` + `modelProvider/*` |
+| MCP 页 | `mcpServerStatus/list` + `config/mcpServer/reload` + `mcpServer/oauth/login` |
+| 技能中心 | `skills/list` + `skills/config/write` + `skills/extraRoots/set` |
+| 插件页 | `plugin/list` + `plugin/installed` + `plugin/install` / `uninstall` + `marketplace/*` |
+| （新增）Hook 页 | `hooks/list` + `hook/started` / `hook/completed` |
+| 用量 | `thread/tokenUsage/updated` + `account/usage/read` |
+| 代码评审 | `review/start` |
+
+**要自己造的**（协议里没有）：自动化任务（ccweb 的 `schedule` 是自建 MCP + `schedules.json`）、
+BOT（IM 机器人，ccweb 的 `internal/bot` 全是自己实现）、时间线。
+
+## 8. 值得做成开关的参数
+
+### 8.1 三层
 
 | 层 | 在哪 | 生效范围 |
 |---|---|---|
@@ -329,7 +490,7 @@ wire_api = "responses"
 | 轮次级 | `turn/start` 的 19 个字段 | 覆盖本 turn 及之后 |
 | 配置 | `thread/start.config`（`additionalProperties: true`，任意 config.toml 键） | 这个 thread |
 
-### 7.2 必做
+### 8.2 必做
 
 | 参数 | 取值 | 层 |
 |---|---|---|
@@ -345,20 +506,20 @@ wire_api = "responses"
 | `multiAgentMode` | explicitRequestOnly / proactive | thread |
 | `web_search` | disabled / cached / indexed / live | config |
 
-### 7.3 可选
+### 8.3 可选
 
 `summary`（auto/concise/detailed/none）、`verbosity`（low/medium/high）、`review_model`、
 `model_context_window`、`model_auto_compact_token_limit`、`developerInstructions`、
 `baseInstructions`、`disabledPluginIds`、`outputSchema`、`tools.web_search{allowed_domains,
 context_size, location}`、`serviceTier`、`features`（挑几个有 UI 意义的）。
 
-### 7.4 不做
+### 8.4 不做
 
 `personality`（**已标 deprecated**：“no longer select a style”）、`sessionStartSource`、
 `threadSource`、`serviceName`、`cyber-access-program`、`--cloud`、`--env`、`--no-alt-screen`、
 `--no-daemon`、`--worktree`（exec 的）、93 个 feature flag 全量、`--strict-config`。
 
-### 7.5 进程级（部署页，不是对话开关）
+### 8.5 进程级（部署页，不是对话开关）
 
 `CODEX_HOME`、`--listen`、`--log-dir`、`--forced-login-method`、`-c key=value`、
 `--strict-config`；登录 `codex login --device-auth` / `--with-api-key` / `--with-access-token`、
@@ -368,9 +529,9 @@ context_size, location}`、`serviceTier`、`features`（挑几个有 UI 意义�
 config.load、git.environment、installation、mcp.config、network.*、runtime.*、sandbox.*、
 security.endpoint、state.*、system.*、terminal.*、updates.status）——部署页可以直接解析它。
 
-## 8. 架构草案（待定）
+## 9. 架构草案（待定）
 
-### 8.1 后端
+### 9.1 后端
 
 单 Go 二进制 + 内嵌前端（ccweb 形态）。核心包：
 
@@ -395,7 +556,7 @@ terminal    PTY（与协议无关，参考 ccweb）
 2. **权限/沙箱前端**：照搬 ccweb 的一维档位（内部映射到两维），还是直接暴露两维
 3. **历史**：走 `thread/list` API（推荐），还是像 ccweb 那样自己读 rollout jsonl
 
-### 8.2 前端
+### 9.2 前端
 
 React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb 的：
 布局、输入框（+ 菜单 / @ 引用 / 模型档位两级菜单）、右侧栏（文件 / Git / PTY 终端）、
@@ -404,7 +565,7 @@ React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb �
 **要按 codex 重做的**：工具卡（按 19 种 ThreadItem）、审批卡（按 `RequestPermissionProfile` 的
 路径/网络形状）、子代理卡（9 个 collab 工具 + `agentsStates` map）。
 
-## 9. 与 ccweb 的差异清单（不能照搬的）
+## 10. 与 ccweb 的差异清单（不能照搬的）
 
 | 项 | ccweb（claude） | codex |
 |---|---|---|
@@ -422,7 +583,7 @@ React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb �
 | 工具卡 | 按 claude 工具名 | 按 19 种 ThreadItem 类型 |
 | 登录状态 | — | `codex login status` / `codex doctor` |
 
-## 10. 未验证（要登录才能测）
+## 11. 未验证（要登录才能测）
 
 - 真实审批流程：`requestApproval` 在多客户端下谁回、会不会重复弹卡
 - 子代理的审批挂哪个 thread（`threadId` 填父还是子）
@@ -433,8 +594,11 @@ React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb �
 - `thread/name/set`、`thread/archive`、`thread/revert` 的实际行为
 - 用量（`thread/tokenUsage/updated`）的实际数值形状
 - 多客户端共享同一个 daemon 时的审批去重
+- MCP 真实 server 的 `tools{}` 目录形状、`mcpServer/startupStatus/updated` 的实际时序
+- 插件的真实 `plugin/list` / `plugin/install` 流程（空环境下只有空数组）
+- hook 触发时的 `hook/started` / `hook/completed` 实际载荷
 
-## 11. 调研产物（本机，未入库）
+## 12. 调研产物（本机，未入库）
 
 - `/tmp/codexprobe/node_modules` —— `@openai/codex@0.180.0`（417M，含 linux-x64 二进制）
 - `/tmp/codexprobe/schemas` —— `codex app-server generate-json-schema` 生成的 39 个 schema 文件
