@@ -64,7 +64,7 @@ app-server 的请求入口是**有界队列**——满了就拒。→ **客户�
 
 **注意**：这是**空 thread**（没跑过 turn，因为没登录）。真实对话带历史、上下文、工具结果，
 会大得多。按 100 个空 thread 的 214 MB 算，**每 thread 的固定开销约 1–3 MB**；真实对话的
-增量要登录后实测（见 design.md §11 未验证）。
+增量要登录后实测（见 design.md §12 未验证）。
 
 ### 3.3 会话结束会释放吗
 
@@ -193,5 +193,5 @@ backend/internal/
 | 项 | 候选 | 状态 |
 |---|---|---|
 | 前端是整体重搭还是只重写协议层 | 倾向：右侧栏 / 布局 / i18n / 终端 / 设置页骨架重写（不拷），协议层全重写 | 待确认 |
-| 历史：走 API vs 扫 rollout jsonl | 倾向走 `thread/list` 等 API（不扫盘） | 待确认（design.md §9.1 待定 3） |
+| 历史：走 API vs 扫 rollout jsonl | 倾向走 `thread/list` 等 API（不扫盘） | 待确认（design.md §10.1 待定 3） |
 | 自动化任务 / BOT / 时间线 | 协议没有，要自建（ccweb 的 `schedule` / `bot` / `timeline`） | 待确认做不做 |

@@ -259,9 +259,184 @@ ccweb 的 `docs/pitfalls/subagents.md` 480 行全是 claude 专属补丁（「�
 3. 子代理的审批挂哪个 thread —— **未验证**（要登录跑真实审批）
 4. `MultiAgentMode` 的开关（claude 没有对应物）
 
-## 6. 模型与提供商
+## 6. 工具集与会话模式
 
-### 6.1 第三方模型 = config.toml 里的 provider
+### 6.1 工具清单（从 rollout 的 `world_state` 实测提取）
+
+跑一轮 `turn/start` 后，rollout 的 `world_state` 里存着模型**实际看到的工具表**。
+
+**顶层工具 15 个**（`top_level_tools.tools`），按命名空间分三组：
+
+| 命名空间 | 工具 | 说明 |
+|---|---|---|
+| **functions** | `exec` | 跑 JavaScript（V8 isolate）来编排/组合工具调用 |
+| | `wait` | 等 `exec` 返回的 cell 拿新输出 |
+| | `request_user_input_async` | 工作中问用户问题 |
+| | `send_message_to_user_async` | 工作中给用户发消息 |
+| | `list_agent_models` | 列出可用的 spawn_agent 模型 |
+| **clock** | `sleep` | 暂停一段时间（有新输入提前结束） |
+| **collaboration** | `spawn_agent` / `send_message` / `followup_task` / `interrupt_agent` / `list_agents` / `wait_agent` | 子代理的 6 个协作工具（见 §5） |
+
+**`exec` 命名空间里的工具 11 个**（`top_level_tools.exec`）——**这才是“干活工具”**，在
+`functions.exec` 跑的 JS 里调用：
+
+| 工具 | 说明 |
+|---|---|
+| `tools.exec_command` | 跑命令 |
+| `tools.apply_patch` | 打补丁（改文件） |
+| `tools.write_stdin` | 给运行中的命令写 stdin |
+| `tools.view_image` | 看图片 |
+| `tools.clock__curr_time` | 当前时间 |
+| `tools.web__run` | 网页 |
+| `tools.list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` | MCP 资源 |
+
+外加 `world_state.tools` 里两个：`goals`、`message_user`。
+
+**和 claude 工具集对照**：
+
+| claude（ccweb） | codex |
+|---|---|
+| `Bash` | `tools.exec_command`（+ `write_stdin`） |
+| `Read` / `Write` / `Edit` / `MultiEdit` | `tools.apply_patch`（统一打补丁） |
+| `Glob` / `Grep` | 没有独立工具（走 `exec_command`） |
+| `Task` / `Agent` | `collaboration.spawn_agent` 等 6 个 |
+| `WebSearch` / `WebFetch` | `tools.web__run` |
+| `TodoWrite` | 没有（`goals` 命名空间？） |
+| `AskUserQuestion` | `functions.request_user_input_async` |
+| `Skill` | 没有（skills 是提示词注入，不是工具） |
+| `TaskStop` | `collaboration.interrupt_agent` |
+| `ListAgents` / `SendMessage` | `collaboration.list_agents` / `send_message` |
+| `Read`（图） | `tools.view_image` |
+| — | `functions.exec`（**claude 没有**：跑 JS 编排工具） |
+| — | `clock.sleep` / `clock__curr_time` |
+| — | 3 个 MCP 资源工具 |
+
+**最大差异**：codex 的模型**不直接调工具**，而是通过 `functions.exec` 跑 JS 来调（Code Mode）。
+`exec_command` / `apply_patch` 这些是 **exec 内部**的工具，顶层看不到。
+
+### 6.2 `--disable` 能关掉哪些（实测）
+
+| feature | 关掉后少了什么 |
+|---|---|
+| `sleep_tool` | `clock` 命名空间（`clock.sleep`、`clock__curr_time`）→ 顶层 -2，exec -1 |
+| `shell_tool` | `tools.exec_command` |
+| `unified_exec` | `tools.write_stdin` |
+| `view_image` | `tools.view_image` |
+
+**关不掉的**（`--disable` 之后还在）：
+- `functions.exec` / `wait` / `request_user_input_async` / `send_message_to_user_async` / `list_agent_models`
+- `collaboration.*` 全部 6 个（**即使 `--disable multi_agent`**）
+- `tools.apply_patch`（**没任何 flag 能关**）
+- `tools.web__run`、3 个 MCP 资源工具
+
+### 6.3 结论：极简模式没有意义
+
+**`--disable` 关不干净**：关完还剩 13 个顶层 + 8 个 exec 内工具，`apply_patch` 关不掉，
+核心能力（跑命令、改文件、子代理）基本都在。
+
+**且 `--disable` 是进程级**，不能逐 thread（实测 `thread/start.config.features` 无效：
+设了 `shell_tool: false`，`config/read` 还是不变）。
+
+→ **不做极简模式**。要做“工具集级”的模式只能分进程，而为一份功能残缺不了多少的进程
+多花 90 MB 内存，不划算。
+
+**真正有用的是这几样（都逐 thread / 逐 turn，不用分进程）**：
+
+| 需求 | 怎么给 |
+|---|---|
+| 只读 / 工作区内修改 / 完全权限 | `sandbox` × `approvalPolicy`（§4） |
+| 计划模式 | `turn/start.collaborationMode: "plan"`（见 6.4） |
+| 子代理派发策略 | `multiAgentMode`：`explicitRequestOnly` / `proactive`（§5） |
+| 不落盘 | `ephemeral` |
+| 网络开关 | `sandbox_workspace_write.network_access` |
+| 网页搜索 | `web_search`：`disabled` / `cached` / `indexed` / `live` |
+
+### 6.4 Plan 模式（`CollaborationMode`）
+
+**唯一的“会话模式”**：`ModeKind` = `"plan" | "default"`。
+
+**它是什么**：一段**替换 developer instructions 的提示词**（约 9KB），不是工具集、不是权限。
+从二进制里挖出的原文标题是 `# Plan Mode (Conversational)`，核心规则：
+
+> **Mode rules (strict)**
+> You are in **Plan Mode** until a developer message explicitly ends it.
+> Plan Mode is not changed by user intent, tone, or imperative language. If a user asks for execution
+> while still in Plan Mode, treat it as a request to **plan the execution**, not perform it.
+
+**三阶段**：
+
+| 阶段 | 干什么 |
+|---|---|
+| PHASE 1 — Ground in the environment | 先探索（读文件、搜代码）；**不要**问能从环境里查到的问题 |
+| PHASE 2 — Intent chat | 问清目标、成功标准、范围、约束、偏好——问到你能量化描述为止 |
+| PHASE 3 — Implementation chat | 问清方案、接口、数据流、边界、测试、验收、迁移——**决策完备** |
+
+**能做 / 不能做**（这是提示词层面的约束，不是沙箱）：
+
+- ✅ 允许：读文件、搜索、静态分析、dry-run、跑测试/构建（只要不改 repo 跟踪的文件）
+- ❌ 不允许：写文件、跑会改文件的 formatter/linter、apply patch、迁移、codegen
+- 判断标准：“如果这个动作是在**做**工作而不是**规划**工作，就别做”
+
+**提问**：优先用 `request_user_input` 工具；只问“会实质改变方案”的问题；能探索出来的别问。
+
+**收尾**：输出一个 `<proposed_plan>...</proposed_plan>` 块（客户端专门渲染），要包含标题、摘要、
+**关键接口/类型变更**、测试用例、显式假设；3–5 个小节，只给计划；**不写“要不要我开始执行”**
+——用户自己退出 Plan 模式再让你做。
+
+**和 `update_plan` 工具的区别**（提示词里专门说了）：
+
+> `update_plan` is a checklist/progress/TODOs tool; it does not enter or exit Plan Mode. Do not
+> confuse it with Plan mode or try to use it while in Plan mode. If you try to use `update_plan` in
+> Plan mode, it will return an error.
+
+**协议用法**（实测）：
+
+```json
+// turn/start
+{"threadId": "...", "input": [...],
+ "collaborationMode": {"mode": "plan", "settings": {"model": "gpt-6.3-astra"}}}
+```
+
+- 需要 `initialize` 时带 `capabilities.experimentalApi: true`，否则
+  `-32600 turn/start.collaborationMode requires experimentalApi capability`
+- 出现在 `ThreadSettings.collaborationMode`（`ThreadSettingsUpdatedNotification` 推）、
+  `ThreadResumeResponse.collaborationMode`（"Effective collaboration mode. Absent when resuming
+  from an older server."）、rollout 的 `world_state.collaboration_mode`（`{mode, model, instructions}`，
+  instructions 是个 hash）
+- **Plan 产物**：`ThreadItem` 的 `plan` 类型（`{id, text}`）+ `PlanDeltaNotification`（流式 delta）
+  + `TurnPlanUpdatedNotification`（`TurnPlanStep[]`，`pending` / `inProgress` / `completed`）
+- ⚠️ `TurnPlanUpdatedNotification` 是 `update_plan` 工具（TODO 清单）的产物，**不是** Plan 模式的
+  `<proposed_plan>`。两个东西别混
+
+**和 claude 的 plan mode 对照**：
+
+| | claude（ccweb） | codex |
+|---|---|---|
+| 是什么 | `ExitPlanMode` 工具 + 权限模式 | **提示词**（collaborationMode） |
+| 怎么进 | `--permission-mode plan` | `turn/start.collaborationMode: {mode: "plan"}` |
+| 退出 | 调 `ExitPlanMode` 工具 | 下一轮 `collaborationMode: {mode: "default"}` |
+| 产物 | 计划卡片（`PlanCard`） | `<proposed_plan>` 块（文本里） |
+| 是不是工具集 | 不是（只是模式） | 不是（纯提示词） |
+
+**最大的不同**：claude 的 plan mode 是**权限模式**（走 `--permission-mode`，和审批联动）；
+codex 的 plan 是**提示词**——**它不限制工具，靠模型自律**（提示词说“别改文件”，但 `apply_patch`
+工具还在，模型理论上能调）。
+
+**对 webui 的意义**：
+
+1. **Plan 模式值得做**：它是 codex 唯一的「会话模式」，有对应的 UI（`<proposed_plan>` 块要
+   专门渲染，`PlanDeltaNotification` 可以流式）
+2. **需要开 `experimentalApi`**：`turn/start.collaborationMode` 是实验性字段
+3. **Plan 的“不做修改”靠提示词，不靠沙箱**——所以如果用户开了 Plan 模式又给了
+   `danger-full-access`，模型仍可能改文件。要做强约束的话，Plan 模式应该搭配
+   `sandbox: read-only`
+4. **两套 plan 别混**：`collaborationMode: "plan"`（对话式规划）vs `update_plan` 工具
+   （TODO 清单，走 `TurnPlanUpdatedNotification`）。ccweb 的 `PlanCard` 对应的是后者那种
+   “步骤清单”
+
+## 7. 模型与提供商
+
+### 7.1 第三方模型 = config.toml 里的 provider
 
 | 方法 | 作用 |
 |---|---|
@@ -299,7 +474,7 @@ wire_api = "responses"
 **协议族**：`wire_api = "responses"` → **OpenAI Responses**，不是 Anthropic Messages。
 第三方网关必须说 Responses 协议（或做转换）。
 
-### 6.2 切换粒度
+### 7.2 切换粒度
 
 - **provider 是 thread 级**：`ThreadStartParams.modelProvider`（实测生效——指定 `my-gateway`
   后 turn 打到那个 baseUrl，报 `Missing environment variable: MY_GW_KEY`）。
@@ -307,7 +482,7 @@ wire_api = "responses"
 - **model / effort / serviceTier / summary 是 turn 级**（逐轮可换）。
 - **`model/list` 是 provider 相关的**：换 provider 后要重新拉。
 
-### 6.3 模型目录
+### 7.3 模型目录
 
 `model/list` 返回每个模型：`id`、`model`、`displayName`、`description`、`hidden`、
 `supportedReasoningEfforts[{reasoningEffort, description}]`、`defaultReasoningEffort`、
@@ -318,11 +493,11 @@ wire_api = "responses"
 声明，UI 要按 `supportedReasoningEfforts` 渲染。ccweb 的「档位 = 默认 + 模型声明的档位」两级
 菜单可以直接照搬。
 
-## 7. 扩展体系（MCP / Skills / Plugins / Hooks）
+## 8. 扩展体系（MCP / Skills / Plugins / Hooks）
 
 codex 有四块扩展，**都有 CLI 子命令 + app-server 协议方法**（不用像 ccweb 那样自己扫盘 / 读配置）。
 
-### 7.1 MCP 服务器
+### 8.1 MCP 服务器
 
 **CLI**：`codex mcp list | get | add | remove | login | logout`
 
@@ -372,7 +547,7 @@ HTTP 那个返回 `"Environment variable MY_MCP_TOKEN ... is not set"`），**�
 **和 ccweb 对照**：ccweb 的 MCP 页走 `/api/mcp`（自己读 claude 配置）；
 `bearer_token_env_var` **只存环境变量名不存密钥**，比 ccweb 的「掩码 + 保存还原」更干净。
 
-### 7.2 Skills
+### 8.2 Skills
 
 **目录**：`$CODEX_HOME/skills/`（实测有 `.system/` 下的 7 个内置：`create-statusline`、
 `imagegen`、`openai-docs`、`review-agent`、`skill-creator`、`skill-installer`、
@@ -393,7 +568,7 @@ HTTP 那个返回 `"Environment variable MY_MCP_TOKEN ... is not set"`），**�
 **和 ccweb 对照**：ccweb 的技能中心是 `/api/skills`（自己扫 SKILL.md）；codex 有
 `skills/list` + `skills/config/write`，**不用扫盘**。
 
-### 7.3 Plugins（codex 独有，claude 没有对应物）
+### 8.3 Plugins（codex 独有，claude 没有对应物）
 
 **CLI**：`codex plugin add | list | remove | marketplace add|list|upgrade|remove`
 
@@ -422,7 +597,7 @@ HTTP 那个返回 `"Environment variable MY_MCP_TOKEN ... is not set"`），**�
 
 **实测**：空环境 `plugin/list` → `{marketplaces: [], marketplaceLoadErrors: [], featuredPluginIds: []}`。
 
-### 7.4 Hooks
+### 8.4 Hooks
 
 **协议**：`hooks/list`（`{cwds}` 或 `{threadId}`）→ `HooksListEntry{cwd, hooks[], errors[], warnings[]}`。
 实测空环境返回 `{data: [{cwd, hooks: [], warnings: [], errors: []}]}`。
@@ -451,7 +626,7 @@ userPromptSubmit, subagentStart, subagentStop, stop, interrupt
 **和 ccweb 对照**：ccweb 没有 hook 管理页（坑库里只提到过 claude 的 PreToolUse `defer`）。
 codex 有 `hooks/list` + 两个通知，可以做一个 Hook 页。
 
-### 7.5 其它扩展相关方法
+### 8.5 其它扩展相关方法
 
 | 类 | 方法 |
 |---|---|
@@ -464,7 +639,7 @@ codex 有 `hooks/list` + 两个通知，可以做一个 Hook 页。
 | 应用 | `app/list`、`app/read`、`app/installed` |
 | 文件系统 | `fs/readFile`、`fs/writeFile`、`fs/readDirectory`、`fs/createDirectory`、`fs/remove`、`fs/copy`、`fs/getMetadata`、`fs/watch`、`fs/unwatch` |
 
-### 7.6 对 webui 的意义：ccweb 功能区几乎都有协议对应
+### 8.6 对 webui 的意义：ccweb 功能区几乎都有协议对应
 
 | ccweb 功能区 | codex 协议 |
 |---|---|
@@ -479,9 +654,9 @@ codex 有 `hooks/list` + 两个通知，可以做一个 Hook 页。
 **要自己造的**（协议里没有）：自动化任务（ccweb 的 `schedule` 是自建 MCP + `schedules.json`）、
 BOT（IM 机器人，ccweb 的 `internal/bot` 全是自己实现）、时间线。
 
-## 8. 值得做成开关的参数
+## 9. 值得做成开关的参数
 
-### 8.1 三层
+### 9.1 三层
 
 | 层 | 在哪 | 生效范围 |
 |---|---|---|
@@ -490,7 +665,7 @@ BOT（IM 机器人，ccweb 的 `internal/bot` 全是自己实现）、时间线�
 | 轮次级 | `turn/start` 的 19 个字段 | 覆盖本 turn 及之后 |
 | 配置 | `thread/start.config`（`additionalProperties: true`，任意 config.toml 键） | 这个 thread |
 
-### 8.2 必做
+### 9.2 必做
 
 | 参数 | 取值 | 层 |
 |---|---|---|
@@ -506,20 +681,20 @@ BOT（IM 机器人，ccweb 的 `internal/bot` 全是自己实现）、时间线�
 | `multiAgentMode` | explicitRequestOnly / proactive | thread |
 | `web_search` | disabled / cached / indexed / live | config |
 
-### 8.3 可选
+### 9.3 可选
 
 `summary`（auto/concise/detailed/none）、`verbosity`（low/medium/high）、`review_model`、
 `model_context_window`、`model_auto_compact_token_limit`、`developerInstructions`、
 `baseInstructions`、`disabledPluginIds`、`outputSchema`、`tools.web_search{allowed_domains,
 context_size, location}`、`serviceTier`、`features`（挑几个有 UI 意义的）。
 
-### 8.4 不做
+### 9.4 不做
 
 `personality`（**已标 deprecated**：“no longer select a style”）、`sessionStartSource`、
 `threadSource`、`serviceName`、`cyber-access-program`、`--cloud`、`--env`、`--no-alt-screen`、
 `--no-daemon`、`--worktree`（exec 的）、93 个 feature flag 全量、`--strict-config`。
 
-### 8.5 进程级（部署页，不是对话开关）
+### 9.5 进程级（部署页，不是对话开关）
 
 `CODEX_HOME`、`--listen`、`--log-dir`、`--forced-login-method`、`-c key=value`、
 `--strict-config`；登录 `codex login --device-auth` / `--with-api-key` / `--with-access-token`、
@@ -529,9 +704,9 @@ context_size, location}`、`serviceTier`、`features`（挑几个有 UI 意义�
 config.load、git.environment、installation、mcp.config、network.*、runtime.*、sandbox.*、
 security.endpoint、state.*、system.*、terminal.*、updates.status）——部署页可以直接解析它。
 
-## 9. 架构草案（待定）
+## 10. 架构草案（待定）
 
-### 9.1 后端
+### 10.1 后端
 
 单 Go 二进制 + 内嵌前端（ccweb 形态）。核心包：
 
@@ -556,7 +731,7 @@ terminal    PTY（与协议无关，参考 ccweb）
 2. **权限/沙箱前端**：照搬 ccweb 的一维档位（内部映射到两维），还是直接暴露两维
 3. **历史**：走 `thread/list` API（推荐），还是像 ccweb 那样自己读 rollout jsonl
 
-### 9.2 前端
+### 10.2 前端
 
 React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb 的：
 布局、输入框（+ 菜单 / @ 引用 / 模型档位两级菜单）、右侧栏（文件 / Git / PTY 终端）、
@@ -565,7 +740,7 @@ React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb �
 **要按 codex 重做的**：工具卡（按 19 种 ThreadItem）、审批卡（按 `RequestPermissionProfile` 的
 路径/网络形状）、子代理卡（9 个 collab 工具 + `agentsStates` map）。
 
-## 10. 与 ccweb 的差异清单（不能照搬的）
+## 11. 与 ccweb 的差异清单（不能照搬的）
 
 | 项 | ccweb（claude） | codex |
 |---|---|---|
@@ -583,7 +758,7 @@ React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb �
 | 工具卡 | 按 claude 工具名 | 按 19 种 ThreadItem 类型 |
 | 登录状态 | — | `codex login status` / `codex doctor` |
 
-## 11. 未验证（要登录才能测）
+## 12. 未验证（要登录才能测）
 
 - 真实审批流程：`requestApproval` 在多客户端下谁回、会不会重复弹卡
 - 子代理的审批挂哪个 thread（`threadId` 填父还是子）
@@ -597,8 +772,14 @@ React + TS + Tailwind（ccweb 的形态）。与协议无关、可参考 ccweb �
 - MCP 真实 server 的 `tools{}` 目录形状、`mcpServer/startupStatus/updated` 的实际时序
 - 插件的真实 `plugin/list` / `plugin/install` 流程（空环境下只有空数组）
 - hook 触发时的 `hook/started` / `hook/completed` 实际载荷
+- `--disable` 关掉 `shell_tool` 之后，**模型实际看到的工具**是不是真的少了（只看了
+  `world_state.top_level_tools` 少 2 个，没跑到模型调用那步）
+- Plan 模式的实际行为：`<proposed_plan>` 块长什么样、`PlanDeltaNotification` 的流式节奏、
+  `update_plan` 在 Plan 模式下真的报错吗
+- `collaborationMode` 的 `settings.model` / `settings.developer_instructions` 字段的实际效果
+  （只传了 `mode` + `model`，没传 `developer_instructions`）
 
-## 12. 调研产物（本机，未入库）
+## 13. 调研产物（本机，未入库）
 
 - `/tmp/codexprobe/node_modules` —— `@openai/codex@0.180.0`（417M，含 linux-x64 二进制）
 - `/tmp/codexprobe/schemas` —— `codex app-server generate-json-schema` 生成的 39 个 schema 文件
