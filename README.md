@@ -2,7 +2,8 @@
 
 把本地 `codex` CLI 包装成可视化 Web 控制台（单用户、自托管、多设备浏览器访问）。
 
-**状态：调研完成，初始设计稿已出，还没有代码。** 见 [docs/design.md](docs/design.md)。
+**状态：调研完成，初始设计稿与技术选型已出，还没有代码。**
+见 [docs/design.md](docs/design.md) 与 [docs/tech-selection.md](docs/tech-selection.md)。
 
 ## 许可
 
