@@ -434,6 +434,69 @@ codex 的 plan 是**提示词**——**它不限制工具，靠模型自律**（
    （TODO 清单，走 `TurnPlanUpdatedNotification`）。ccweb 的 `PlanCard` 对应的是后者那种
    “步骤清单”
 
+### 6.5 Code Mode（PTC）：**默认就是**，不是模式
+
+**codex 的默认工具调用方式就是“程序化调工具”（Code Mode / PTC）**——模型不直接调
+`exec_command` / `apply_patch`，而是写一段 JS，在 `functions.exec` 里跑，JS 里再调 `tools.*`。
+
+**证据**：`world_state` 里 `functions.exec` 的描述（16.7KB，实测抓的）：
+
+> Run JavaScript code to orchestrate/compose tool calls
+> - Evaluates the provided JavaScript code in a **fresh V8 isolate** as an async module.
+> - All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`.
+> - Runs raw JavaScript -- no Node, no file system, no network access, no console.
+> - 支持 `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}` pragma
+> - 全局 helper：`exit()` / `text(...)` / `image(...)`
+
+`functions.exec` 一直在顶层工具表里（`--disable` 什么都关不掉它，见 6.2）。
+
+**`--enable code_mode` / `--enable code_mode_only` 实测无变化**：工具表完全一样（15 顶层 +
+11 exec 内）。相关 feature flag：
+
+| flag | stage | 默认 |
+|---|---|---|
+| `code_mode` | under development | false |
+| `code_mode_only` | under development | false |
+| `code_mode_host` | **stable** | true |
+| `code_mode_host_output_truncation` | stable | true |
+| `code_mode_interrupt` | stable | true |
+| `code_mode_mcp_result_dedup` / `code_mode_prewarm` / `code_mode_tool_search` | under development | false |
+
+二进制里有一句警告：
+
+> Code Mode is enabled in configuration, but model `...` does not advertise Code Mode support.
+> This may degrade model performance. Disable `features.code_mode` and `features.code_mode_only`,
+> or select a model whose metadata enables Code Mode.
+
+→ **Code Mode 要模型自己声明支持**（model metadata 里有 `tool_mode: "code_mode_only"`），
+模型不支持就白开。`code_mode_host` 是 stable 且 true，所以宿主一直在跑。
+
+**和 DSH 的 PTC 对照**：
+
+| | DSH | codex |
+|---|---|---|
+| 工具 | `run_code`（`tool-registry-ptc`） | `functions.exec` |
+| 运行时 | `ptc-runtime-node`（Node 跑 TS/JS） | 内置 V8 isolate |
+| 嵌套工具 | `tools.bash(...)` 等 | `tools.exec_command(...)` 等 |
+| 有开关吗 | 是（`tool-registry-ptc` 独立插件，可装卸） | **没有**——Code Mode 是默认形态 |
+| 状态 | 稳定 | `code_mode_host` stable；`code_mode` / `code_mode_only` under development |
+
+**所以“PTC 模式”这个提法对 codex 不成立**：
+
+- **不是可选模式**：它是默认的工具调用方式
+- **关不掉**：`functions.exec` 在 `--disable` 之后还在
+- **也没有“模型直接调工具”的模式**（像 claude 那样 `tool_use` → `Bash` / `Read`）——
+  codex 的模型永远通过 `functions.exec` 跑 JS
+
+**对 webui 的 UI 影响**（和 ccweb 最大的不同）：
+
+- claude 的 `ToolCardHost` 按工具名直接渲染（`Bash` → 命令卡、`Read` → 文件行…）
+- **codex 的卡片要按「`functions.exec` 里的 JS + 它调了哪些嵌套工具 + 结果」来画**——
+  要渲染 JS 源码、它调用了哪些 `tools.*`（`exec_command` / `apply_patch` / `view_image`…）、
+  每个嵌套调用的输入输出
+- 也就是说 **ccweb 那套“按工具名分派卡片”的模型不能照搬**——codex 侧是“一个 `exec` 卡片
+  里面嵌 N 个嵌套工具调用”
+
 ## 7. 模型与提供商
 
 ### 7.1 第三方模型 = config.toml 里的 provider
