@@ -25,6 +25,8 @@ import {
   validateDraft,
 } from "../../lib/mcpForm";
 import { Button } from "../common/Button";
+import { Collapsible } from "../common/Collapsible";
+import { SearchSettingsCard } from "./SearchSettingsCard";
 import { SettingsPage } from "../common/Section";
 import { Switch } from "../common/Switch";
 import { askConfirm } from "../common/SystemDialogs";
@@ -106,10 +108,20 @@ const inputClass =
   "w-full rounded-[10px] border border-line-strong bg-canvas px-2.5 py-1.5 text-[12px] text-ink outline-none placeholder:text-faint focus:border-brand/60";
 
 /** 内置服务的简单说明（卡片上不摊命令路径）。 */
-const BUILTIN_DESC: Record<string, string> = {
-  "codexwebui-browser": "内置浏览器：让模型用真实浏览器打开网页、点击、截图",
-  "codexwebui-office": "内置 Office：生成、渲染、转换与重算 Office 文档",
-};
+const WEB_MCP_NAME = "codexwebui-web";
+
+const BUILTIN_CARDS: Array<{ name: string; title: string; desc: string }> = [
+  {
+    name: "codexwebui-browser",
+    title: "内置浏览器（codexwebui-browser）",
+    desc: "让模型用真实浏览器（Playwright / Chromium）打开网页、点击翻页、填写表单、截图查看布局。搜索或网页抓取遇到动态页面（JS 渲染）时用它兜底；运行时未安装时去「设置 → 运行时」安装浏览器。",
+  },
+  {
+    name: "codexwebui-office",
+    title: "内置 Office（codexwebui-office）",
+    desc: "生成、读取、渲染、转换与重算 Office 文档（Word / Excel / PowerPoint）。引擎未安装时去「设置 → 运行时」安装 Office。",
+  },
+];
 
 const AUTH_LABEL: Record<string, string> = {
   oAuth: "已授权",
@@ -140,6 +152,7 @@ export function McpPage() {
   const activeConversationId = useAppStore((s) => s.activeConversationId);
 
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [tab, setTab] = useState<"builtin" | "added">("builtin");
   /** 项目级配置按所选工作区展示（不跟当前对话走）。 */
   const [projectCwd, setProjectCwd] = useState("");
   const picked = useRef(false);
@@ -388,7 +401,7 @@ export function McpPage() {
 
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-[11px] text-muted">
-              {srv.builtin ? BUILTIN_DESC[srv.name] ?? "" : summarize(srv)}
+              {summarize(srv)}
             </span>
             {!readonly && (
               <Switch
@@ -431,10 +444,31 @@ export function McpPage() {
       );
     });
 
+  const userServers = servers.filter((srv) => !srv.builtin);
+  const builtinSrv = (name: string) => servers.find((srv) => srv.name === name);
+
+  // 内置折叠卡共用的探测结果摘要。
+  const probeResultLine = (name: string) => {
+    const res = probes[name];
+    if (!res) return null;
+    return (
+      <p className={`mt-2 flex items-start gap-1 text-[11px] ${res.ok ? "text-muted" : "text-danger"}`}>
+        {res.ok ? <IconCheck size={12} className="mt-0.5 shrink-0" /> : <IconAlert size={12} className="mt-0.5 shrink-0" />}
+        <span className="min-w-0 break-words">
+          {res.ok
+            ? `连接正常${res.tools && res.tools.length > 0 ? ` · ${res.tools.length} 个工具` : ""}`
+            : res.error || res.tools_error || "探测失败"}
+        </span>
+      </p>
+    );
+  };
+
+  const webSrv = builtinSrv(WEB_MCP_NAME);
+
   return (
     <SettingsPage
-      title="MCP 服务器"
-      desc="codex 的 MCP 服务器。改完新会话立即生效。"
+      title="MCP"
+      desc="内置工具开箱即用；用户添加的 MCP 服务改完新会话立即生效（已加载的会话会按新配置重连）。"
       status={
         <Button
           size="sm"
@@ -447,60 +481,142 @@ export function McpPage() {
         </Button>
       }
     >
+      <div role="tablist" aria-label="MCP" className="flex items-end gap-5 border-b border-line">
+        {(
+          [
+            ["builtin", "内置 MCP"],
+            ["added", "已添加 MCP"],
+          ] as const
+        ).map(([key, label]) => {
+          const active = tab === key;
+          const count = key === "added" ? userServers.length + projectServers.length : 0;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(key)}
+              className={`relative -mb-px shrink-0 border-b-2 pb-2 pt-1.5 text-[13px] transition ${
+                active ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"
+              }`}
+            >
+              {label}
+              {count > 0 && <span className="ml-1.5 text-[11px] font-normal text-faint">{count}</span>}
+            </button>
+          );
+        })}
+      </div>
+
       {error && (
         <div className="break-all rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[11.5px] text-danger">
           {error}
         </div>
       )}
 
-      <section>
-        <div className="mb-1.5 flex items-center gap-2">
-          <h3 className="text-[12px] font-medium text-ink">用户级（全局）</h3>
-          <span className="text-[11px] text-faint">{servers.length} 条</span>
-        </div>
-        <div className="space-y-2">
-          {rows(servers, false)}
-          {servers.length === 0 && (
-            <p className="text-[11.5px] text-faint">
-              还没有 MCP 服务。点右上角「添加」加一条（或 `codex mcp add` 添加）。
-            </p>
-          )}
-        </div>
-      </section>
-
-      <section>
-        <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-          <h3 className="shrink-0 text-[12px] font-medium text-ink">项目级（只读）</h3>
-          {workspaces.length > 0 && (
-            <select
-              aria-label="工作区"
-              value={projectCwd}
-              onChange={(e) => {
-                picked.current = true;
-                setProjectCwd(e.target.value);
-              }}
-              className="min-w-0 rounded-md border border-line-strong bg-canvas px-2 py-1 text-[11.5px] text-ink outline-none focus:border-brand/60"
-            >
-              {workspaces.map((w) => (
-                <option key={w.path} value={w.path}>
-                  {w.name || w.path}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        {data?.projectDisabledReason && (
-          <div className="mb-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[10.5px] text-warn dark:bg-amber-950/20">
-            该项目尚未信任，项目级配置未加载。
+      {tab === "builtin" ? (
+        <div className="space-y-3">
+          <div>
+            <SearchSettingsCard
+              enabled={webSrv ? webSrv.enabled : true}
+              busy={busy}
+              onToggleEnabled={(next) => void setEnabled(WEB_MCP_NAME, next)}
+            />
           </div>
-        )}
-        <div className="space-y-2">
-          {rows(projectServers, true)}
-          {projectServers.length === 0 && (
-            <p className="text-[11.5px] text-faint">这个工作区没有项目级 MCP 配置。</p>
-          )}
+          {BUILTIN_CARDS.map((card) => {
+            const srv = builtinSrv(card.name);
+            const on = srv ? srv.enabled : true;
+            return (
+              <Collapsible
+                key={card.name}
+                title={card.title}
+                summary={!on ? "已停用" : "已启用"}
+                tone="muted"
+                actions={
+                  <span onClick={(e) => e.stopPropagation()}>
+                    <Switch
+                      checked={on}
+                      disabled={busy}
+                      label={`启用 ${card.name}`}
+                      onChange={(next) => void setEnabled(card.name, next)}
+                    />
+                  </span>
+                }
+              >
+                <div className="space-y-2">
+                  <p className="text-[11.5px] leading-relaxed text-muted">{card.desc}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy || !on || probing === card.name}
+                      onClick={() => void probe(card.name)}
+                    >
+                      <IconRefresh size={12} />
+                      {probing === card.name ? "探测中…" : "探测工具"}
+                    </Button>
+                    <span className="text-[11px] text-faint">
+                      模型侧工具前缀：mcp__{card.name}__
+                    </span>
+                  </div>
+                  {probeResultLine(card.name)}
+                </div>
+              </Collapsible>
+            );
+          })}
         </div>
-      </section>
+      ) : (
+        <>
+          <section>
+            <div className="mb-1.5 flex items-center gap-2">
+              <h3 className="text-[12px] font-medium text-ink">用户级（全局）</h3>
+              <span className="text-[11px] text-faint">{userServers.length} 条</span>
+            </div>
+            <div className="space-y-2">
+              {rows(userServers, false)}
+              {userServers.length === 0 && (
+                <p className="text-[11.5px] text-faint">
+                  还没有自己添加的 MCP 服务。点右上角「添加」加一条（或 `codex mcp add` 添加）。
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <h3 className="shrink-0 text-[12px] font-medium text-ink">项目级（只读）</h3>
+              {workspaces.length > 0 && (
+                <select
+                  aria-label="工作区"
+                  value={projectCwd}
+                  onChange={(e) => {
+                    picked.current = true;
+                    setProjectCwd(e.target.value);
+                  }}
+                  className="min-w-0 rounded-md border border-line-strong bg-canvas px-2 py-1 text-[11.5px] text-ink outline-none focus:border-brand/60"
+                >
+                  {workspaces.map((w) => (
+                    <option key={w.path} value={w.path}>
+                      {w.name || w.path}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {data?.projectDisabledReason && (
+              <div className="mb-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[10.5px] text-warn dark:bg-amber-950/20">
+                该项目尚未信任，项目级配置未加载。
+              </div>
+            )}
+            <div className="space-y-2">
+              {rows(projectServers, true)}
+              {projectServers.length === 0 && (
+                <p className="text-[11.5px] text-faint">这个工作区没有项目级 MCP 配置。</p>
+              )}
+            </div>
+          </section>
+        </>
+      )}
 
       {draft && (
         <div
