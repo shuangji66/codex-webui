@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEvent, applySnapshot, initialThreadState } from "./threadState";
+import { agentMessageText, userMessageText } from "../lib/items";
 import type { Snapshot } from "../transport/types";
 
 function baseSnap(): Snapshot {
@@ -99,5 +100,51 @@ describe("threadState", () => {
     expect(s.snapshot!.turns[0].items).toEqual([]);
     // TurnView 的第一句就是对 items 调 filter
     expect(() => s.snapshot!.turns[0].items.filter((i) => i.type === "userMessage")).not.toThrow();
+  });
+
+  // WS 增量事件（item/started、item/completed、turn/started）带的是 codex 的原始扁平 item，
+  // 没有 {id,type,raw} 的 raw 包裹；渲染层统一读 it.raw，不归一就会
+  // `Cannot read properties of undefined` 白屏（发送消息必现）。
+  it("item/started 的扁平 item 包成 {id,type,raw}，渲染不炸", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "turn/started", { turn: { id: "turn1", status: "inProgress", items: [] } });
+    s = applyEvent(s, "item/started", {
+      turnId: "turn1",
+      startedAtMs: 1,
+      item: { id: "i1", type: "userMessage", content: [{ type: "text", text: "你好" }] },
+    });
+    const it = s.snapshot!.turns[0].items[0];
+    expect(it.raw).toBeTruthy();
+    expect(userMessageText(it)).toBe("你好");
+    expect(it.startedAtMs).toBe(1);
+  });
+
+  it("turn/started 里带的 items 同样归一化", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "turn/started", {
+      turn: {
+        id: "turn1",
+        status: "inProgress",
+        items: [{ id: "i1", type: "agentMessage", text: "hi" }],
+      },
+    });
+    expect(agentMessageText(s.snapshot!.turns[0].items[0])).toBe("hi");
+  });
+
+  it("快照里已包装的 item 不被二次包装", () => {
+    const s = applySnapshot({
+      meta: { id: "t1" },
+      status: "idle",
+      turns: [
+        {
+          id: "turn1",
+          status: "completed",
+          items: [{ id: "i1", type: "agentMessage", raw: { id: "i1", type: "agentMessage", text: "ok" } }],
+        },
+      ],
+    });
+    const it = s.snapshot!.turns[0].items[0];
+    expect(agentMessageText(it)).toBe("ok");
+    expect((it.raw as Record<string, unknown>).raw).toBeUndefined();
   });
 });

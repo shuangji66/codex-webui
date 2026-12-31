@@ -10,11 +10,44 @@ export function initialThreadState(): ThreadState {
   return { snapshot: null, pending: [] };
 }
 
+/**
+ * 把后端来的 item 归一成 `{id, type, raw}`。
+ *
+ * 两种来源的形状不一样，渲染层却统一读 `it.raw`（lib/items.ts）：
+ *   - **快照**（Thread.Snapshot）里的 item 是包装结构 `{id, type, raw, startedAtMs}`；
+ *   - **WS 增量事件**（item/started、item/completed、turn/started 的 turn.items）是
+ *     codex 的原始扁平 item，没有 `raw` 包裹。
+ * 不归一就直接塞进 turns[].items，`it.raw.text` 会抛
+ * `Cannot read properties of undefined`，整页白屏（发送消息必现）。
+ */
+export function normalizeItem(v: unknown): Item | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const id = typeof o.id === "string" ? o.id : "";
+  if (!id) return null;
+  const type = (typeof o.type === "string" ? o.type : "") as Item["type"];
+  const rawField = o.raw;
+  const wrapped = !!rawField && typeof rawField === "object" && !Array.isArray(rawField);
+  const item: Item = {
+    id,
+    type,
+    raw: wrapped ? (rawField as Record<string, unknown>) : o,
+  };
+  if (typeof o.startedAtMs === "number") item.startedAtMs = o.startedAtMs;
+  if (typeof o.completedAtMs === "number") item.completedAtMs = o.completedAtMs;
+  return item;
+}
+
+function normalizeItems(v: unknown): Item[] {
+  if (!Array.isArray(v)) return [];
+  return v.map(normalizeItem).filter((x): x is Item => x != null);
+}
+
 export function applySnapshot(snap: Snapshot): ThreadState {
   const cloned = structuredClone(snap);
   // Go 的 nil 切片会序列化成 `null`（`"items":null`）：归一成数组，
   // 否则 TurnView 的 `turn.items.filter(...)` 会直接抛 TypeError 白屏。
-  cloned.turns = (cloned.turns ?? []).map((t) => ({ ...t, items: t.items ?? [] }));
+  cloned.turns = (cloned.turns ?? []).map((t) => ({ ...t, items: normalizeItems(t.items) }));
   return {
     snapshot: cloned,
     pending: [...(cloned.pending ?? [])],
@@ -56,7 +89,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
         if (turnPayload.error?.message) cur.error = turnPayload.error.message;
         // 完成时若服务端带了 items 则对齐（保留本地已渲染 item）。
         if (turnPayload.items?.length) {
-          for (const it of turnPayload.items) {
+          for (const it of normalizeItems(turnPayload.items)) {
             mergeItem(cur, it);
           }
         }
@@ -65,7 +98,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
           id: turnPayload.id,
           status: turnPayload.status,
           startedAt: turnPayload.startedAt ?? undefined,
-          items: turnPayload.items ?? [],
+          items: normalizeItems(turnPayload.items),
         });
       }
       // turn 结束时清理挂起审批里属于该轮的项（服务端通常也会发 serverRequest/resolved）。
@@ -77,12 +110,12 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
 
     case "item/started": {
       if (!state.snapshot) return state;
-      const item = d.item as Item | undefined;
+      const item = normalizeItem(d.item);
       const turnId = (d.turnId as string) || "";
-      if (!item?.id) return state;
+      if (!item) return state;
       const snap = structuredClone(state.snapshot);
       const turn = ensureTurn(snap.turns, turnId);
-      item.startedAtMs = (d.startedAtMs as number) ?? item.startedAtMs;
+      if (typeof d.startedAtMs === "number") item.startedAtMs = d.startedAtMs;
       const idx = turn.items.findIndex((i) => i.id === item.id);
       if (idx >= 0) turn.items[idx] = item;
       else turn.items.push(item);
@@ -91,12 +124,12 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
 
     case "item/completed": {
       if (!state.snapshot) return state;
-      const item = d.item as Item | undefined;
+      const item = normalizeItem(d.item);
       const turnId = (d.turnId as string) || "";
-      if (!item?.id) return state;
+      if (!item) return state;
       const snap = structuredClone(state.snapshot);
       const turn = ensureTurn(snap.turns, turnId);
-      item.completedAtMs = (d.completedAtMs as number) ?? item.completedAtMs;
+      if (typeof d.completedAtMs === "number") item.completedAtMs = d.completedAtMs;
       mergeItem(turn, item);
       return { snapshot: snap, pending: state.pending };
     }
