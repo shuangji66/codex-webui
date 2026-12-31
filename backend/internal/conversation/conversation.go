@@ -77,7 +77,27 @@ func Open(path string) (*Store, error) {
 			s.recs[r.ID] = r
 		}
 	}
+	// 清理旧版本遗留的空草稿（既没绑定 thread、也没有标题）：它们永远不会有内容，
+	// 只会在侧栏里堆出一串「新对话」。新版本不再预建草稿记录——首次发送才落一条。
+	if s.pruneEmptyDraftsLocked() {
+		_ = s.saveLocked()
+	}
 	return s, nil
+}
+
+// isEmptyDraft 报告一条记录是不是「空草稿」：没绑定 codex thread，也没有标题。
+func (r Record) isEmptyDraft() bool { return r.ThreadID == "" && r.Title == "" }
+
+// pruneEmptyDraftsLocked 丢掉所有空草稿，返回是否有改动（调用方负责落盘）。
+func (s *Store) pruneEmptyDraftsLocked() bool {
+	changed := false
+	for id, r := range s.recs {
+		if r.isEmptyDraft() {
+			delete(s.recs, id)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // NewID 生成一个新的本地会话 id（32 位十六进制，等价 16 字节随机）。
@@ -183,11 +203,17 @@ func (s *Store) Delete(id string) error {
 }
 
 // List 返回全部记录（按置顶、更新时间倒序）。
+//
+// 空草稿（没绑定 thread、没标题）不进列表：新版本不再预建草稿，但旧版本留下的
+// 那串「新对话」不该再显示出来（Open 时已从磁盘清掉，这里再兜一道）。
 func (s *Store) List() []Record {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Record, 0, len(s.recs))
 	for _, r := range s.recs {
+		if r.isEmptyDraft() {
+			continue
+		}
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -137,8 +137,8 @@ export function DirsPane() {
     try {
       await apiPost("/api/workspaces/current", { path });
       await loadAll();
-      // 同步到新建对话默认 cwd。
-      useAppStore.getState().setDraftSetting("cwd", path);
+      // 同步到 store：侧栏分组高亮与新对话页的工作区胶囊都读 currentWorkspace。
+      await useAppStore.getState().loadWorkspaces();
       notify("ok", `默认工作区已切到 ${path}`);
     } catch (e) {
       notify("err", (e as Error).message);

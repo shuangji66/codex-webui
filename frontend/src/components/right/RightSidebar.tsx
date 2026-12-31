@@ -12,9 +12,12 @@ export function RightSidebar() {
   const conversations = useAppStore((s) => s.conversations);
   const byThread = useAppStore((s) => s.byThread);
 
+  const currentWorkspace = useAppStore((s) => s.currentWorkspace);
+
   const conv = conversations.find((c) => c.id === activeId) || null;
   const snap = conv?.threadId ? byThread[conv.threadId]?.snapshot : null;
-  const cwd = snap?.meta.cwd || conv?.cwd || "";
+  // 新对话页还没有会话，右栏跟着当前工作区走（与输入框上方的工作区胶囊同一份）。
+  const cwd = snap?.meta.cwd || conv?.cwd || currentWorkspace;
 
   return (
     <div className="h-full flex flex-col bg-panel">

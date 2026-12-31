@@ -110,6 +110,13 @@ export interface Conversation {
   updatedAt: number;
 }
 
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  last_used: string;
+  exists: boolean;
+}
+
 export interface ModelInfo {
   id: string;
   model: string;

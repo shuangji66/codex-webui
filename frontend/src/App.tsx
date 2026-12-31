@@ -17,15 +17,16 @@ import {
 } from "./components/settings/FeaturePages";
 import { BrandMark, IconFolder, IconSparkles, IconTerminal } from "./components/common/Icons";
 import { apiGet } from "./lib/api";
+import { useSidebarCollapsed, setSidebarCollapsed } from "./lib/sidebarCollapsed";
 
 export function App() {
   const needsLogin = useAppStore((s) => s.needsLogin);
   const info = useAppStore((s) => s.info);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const view = useAppStore((s) => s.view);
+  const sidebarCollapsed = useSidebarCollapsed();
 
   const [mobileSidebar, setMobileSidebar] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>("general");
   // 没有托管 codex 且 PATH 也没有时提示一次（可去部署页一键安装）。
@@ -63,17 +64,24 @@ export function App() {
 
   return (
     <div className="no-pulse flex h-full overflow-hidden bg-canvas text-ink">
-      {/* 桌面左侧栏（280px，可收起） */}
-      {!sidebarCollapsed && (
-        <div className="hidden h-full md:block">
-          <LeftSidebar onOpenSettings={openSettings} onCollapseDesktop={() => setSidebarCollapsed(true)} />
-        </div>
-      )}
+      {/* 桌面左侧栏（280px，可收起成 64px 图标栏） */}
+      <div className="hidden h-full md:block">
+        <LeftSidebar
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
+          onOpenSettings={openSettings}
+        />
+      </div>
 
       {/* 移动端侧栏抽屉 */}
       {mobileSidebar && (
         <div className="fixed inset-0 z-40 flex md:hidden">
-          <div className="absolute inset-0 bg-black/40" onClick={() => setMobileSidebar(false)} />
+          <button
+            type="button"
+            aria-label="关闭侧栏"
+            className="absolute inset-0 h-full w-full bg-black/40"
+            onClick={() => setMobileSidebar(false)}
+          />
           <div className="relative z-10 h-full">
             <LeftSidebar
               onCloseMobile={() => setMobileSidebar(false)}
@@ -88,16 +96,13 @@ export function App() {
 
       {/* 主区 */}
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <TopBar
-          onOpenMobileSidebar={() => setMobileSidebar(true)}
-          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-        />
+        <TopBar onOpenMobileSidebar={() => setMobileSidebar(true)} />
         <ErrorBanner />
         {showDeployHint && <DeployHintBanner onOpen={() => openSettings("deploy")} onClose={() => setShowDeployHint(false)} />}
 
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
-            {view === "chat" && <ChatView onOpenDeploy={() => openSettings("deploy")} />}
+            {view === "chat" && <ChatView />}
             {view === "models" && (
               <FeaturePageShell>
                 <ModelsPage />
@@ -187,16 +192,19 @@ function DeployHintBanner({ onOpen, onClose }: { onOpen: () => void; onClose: ()
   );
 }
 
-function ChatView({ onOpenDeploy }: { onOpenDeploy: () => void }) {
+// 只有「新对话页」（草稿态：没有当前会话）用居中布局；一旦落到一条真实会话上，
+// 一律走贴底的消息流布局（对齐 ccweb：居中页只属于还没开始的那张页）。
+function ChatView() {
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
   const byThread = useAppStore((s) => s.byThread);
   const resolveApproval = useAppStore((s) => s.resolveApproval);
-  const draftSandbox = useAppStore((s) => s.draftSettings.sandbox);
 
   const conv = conversations.find((c) => c.id === activeId) || null;
   const ts = conv?.threadId ? byThread[conv.threadId] : null;
   const snapshot = ts?.snapshot ?? null;
+
+  if (!conv) return <NewChatView />;
 
   return (
     <>
@@ -207,14 +215,15 @@ function ChatView({ onOpenDeploy }: { onOpenDeploy: () => void }) {
           onResolve={resolveApproval}
         />
       ) : (
-        <WelcomePanel sandbox={draftSandbox} onOpenDeploy={onOpenDeploy} />
+        <div className="flex-1" />
       )}
       <Composer />
     </>
   );
 }
 
-function WelcomePanel({ sandbox, onOpenDeploy }: { sandbox: string; onOpenDeploy: () => void }) {
+// 新对话页（对齐 ccweb / dsh）：整页垂直居中，品牌 + 标题 + 建议卡片 + 居中的输入框。
+function NewChatView() {
   const sendMessage = useAppStore((s) => s.sendMessage);
   const cards = [
     {
@@ -234,33 +243,36 @@ function WelcomePanel({ sandbox, onOpenDeploy }: { sandbox: string; onOpenDeploy
     },
   ];
   return (
-    <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
-      <BrandMark size={46} className="mb-4" />
-      <h2 className="mb-2 text-[19px] font-semibold tracking-tight text-ink">今天想让 Codex 做什么？</h2>
-      <p className="mb-7 text-[12.5px] text-muted">
-        当前沙箱：{sandbox} · 权限与模型可在下方随时切换
-      </p>
-      <div className="grid w-full max-w-2xl gap-3 sm:grid-cols-3">
-        {cards.map((c) => (
-          <button
-            key={c.title}
-            type="button"
-            onClick={() => void sendMessage(c.prompt)}
-            className="rounded-card border border-line bg-panel/60 p-3.5 text-left transition hover:border-brand/40 hover:bg-panel"
-          >
-            <div className="mb-1.5 flex items-center gap-1.5 text-brand">{c.icon}</div>
-            <div className="text-[13px] font-medium text-ink">{c.title}</div>
-            <div className="mt-1 text-[11.5px] leading-relaxed text-muted">{c.prompt}</div>
-          </button>
-        ))}
+    <div className="thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-6 pt-6 md:px-6">
+      <div className="mx-auto my-auto w-full max-w-3xl">
+        <div className="mb-6 flex flex-col items-center gap-2 text-center">
+          <div className="flex items-center justify-center gap-2.5">
+            <BrandMark size={34} />
+            <span className="text-[21px] font-semibold tracking-tight text-ink">
+              今天想让 Codex 做什么？
+            </span>
+            {/* 与左侧图标等宽的空位：让标题本身落在中轴上（对齐 ccweb 的做法） */}
+            <span aria-hidden="true" className="w-[34px] shrink-0" />
+          </div>
+        </div>
+
+        <div className="mb-4 grid w-full gap-3 sm:grid-cols-3">
+          {cards.map((c) => (
+            <button
+              key={c.title}
+              type="button"
+              onClick={() => void sendMessage(c.prompt)}
+              className="rounded-card border border-line bg-panel/60 p-3.5 text-left transition hover:border-brand/40 hover:bg-panel"
+            >
+              <div className="mb-1.5 flex items-center gap-1.5 text-brand">{c.icon}</div>
+              <div className="text-[13px] font-medium text-ink">{c.title}</div>
+              <div className="mt-1 text-[11.5px] leading-relaxed text-muted">{c.prompt}</div>
+            </button>
+          ))}
+        </div>
+
+        <Composer centered />
       </div>
-      <button
-        type="button"
-        onClick={onOpenDeploy}
-        className="mt-8 text-[11.5px] text-faint hover:text-brand"
-      >
-        管理 codex 版本与登录 →
-      </button>
     </div>
   );
 }

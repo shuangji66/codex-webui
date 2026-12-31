@@ -1,7 +1,9 @@
 package conversation
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +65,52 @@ func TestListSortsPinnedThenUpdated(t *testing.T) {
 	list := s.List()
 	if len(list) != 2 || !list[0].Pinned {
 		t.Fatalf("置顶的应排最前: %+v", list)
+	}
+}
+
+// 旧版本会给「新对话」预建一条草稿记录（没绑定 thread、没标题），于是侧栏里攒出
+// 一串「新对话」。Open 时要把这些空草稿清掉，List 也不能再返回它们。
+func TestOpenPrunesEmptyDrafts(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "convs.json")
+	// 手写一份旧版遗留的数据：一条空草稿 + 一条真有 thread 的记录。
+	raw := `[
+	  {"id":"empty1","cwd":"/work","createdAt":1,"updatedAt":2},
+	  {"id":"real1","threadId":"th-1","title":"真对话","cwd":"/work","createdAt":1,"updatedAt":1}
+	]`
+	if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Get("empty1"); ok {
+		t.Fatal("空草稿应在 Open 时被清掉")
+	}
+	list := s.List()
+	if len(list) != 1 || list[0].ID != "real1" {
+		t.Fatalf("列表只剩真实记录: %+v", list)
+	}
+	// 清理结果要落盘：重开一次还是只剩那一条。
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "empty1") {
+		t.Fatalf("清理结果没落盘: %s", b)
+	}
+}
+
+// 带标题但没绑定 thread 的草稿（发过标题/改过名）不是空草稿，不该被清掉。
+func TestOpenKeepsTitledDraft(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "convs.json")
+	s, _ := Open(p)
+	d := s.CreateDraft("我起的标题", Record{Cwd: "/work"})
+	s2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s2.Get(d.ID); !ok {
+		t.Fatal("有标题的草稿不该被当成空草稿清掉")
 	}
 }

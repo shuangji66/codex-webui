@@ -5,6 +5,7 @@ import type {
   ProviderListResponse,
   Snapshot,
   Turn,
+  WorkspaceEntry,
 } from "../transport/types";
 import {
   api,
@@ -23,6 +24,7 @@ import { applyEvent, applySnapshot, type ThreadState } from "./threadState";
 import { wsUrl } from "../lib/runtime";
 import { setFnosAppName } from "../lib/fnos";
 import { pickUsableCwd } from "../lib/fsBrowse";
+import { cleanPath, workspaceFor } from "../lib/workspaces";
 
 export type FeatureView = "chat" | "models" | "providers" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
 export type RightTab = "files" | "git" | "terminal" | "changes";
@@ -35,9 +37,14 @@ export interface AppState {
   activeConversationId: string | null;
   // 每个 threadId 一份实时状态（切会话不丢，重连可复用）
   byThread: Record<string, ThreadState>;
-  // 草稿页的发送参数（未开聊时显示）
+  // 工作区白名单（侧栏分组 + 新对话页的工作区选择器）
+  workspaces: WorkspaceEntry[];
+  currentWorkspace: string;
+  // 「新对话」草稿态：没有 activeConversationId 且没有预建后端记录时，侧栏仍要在
+  // 当前工作区那组的最前摆一行「新对话」（对齐 ccweb 的 newChatDraft）。
+  newChatDraft: boolean;
+  // 草稿页的发送参数（未开聊时显示）；工作目录统一取 currentWorkspace
   draftSettings: {
-    cwd: string;
     model: string;
     sandbox: string;
     approvalPolicy: string;
@@ -61,7 +68,9 @@ export interface AppState {
   login: (password: string) => Promise<void>;
   logout: () => void;
   loadConversations: () => Promise<void>;
-  createConversation: (opts?: Partial<Conversation>) => Promise<Conversation>;
+  loadWorkspaces: () => Promise<void>;
+  /** 进入草稿态新对话页（不预建后端会话，首条消息才落一条）。 */
+  openNewChatDraft: () => void;
   openConversation: (id: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
@@ -70,6 +79,14 @@ export interface AppState {
   resolveApproval: (requestId: string, result: unknown, error?: string) => Promise<void>;
   updateConversationSettings: (patch: Partial<Conversation>) => Promise<void>;
   setDraftSetting: <K extends keyof AppState["draftSettings"]>(k: K, v: AppState["draftSettings"][K]) => void;
+  /** 切换当前工作区（新对话页的工作区选择器 / 侧栏工作区行）。 */
+  setCurrentWorkspace: (path: string) => Promise<void>;
+  /** 添加工作区并设为当前（弹窗选完目录之后调用）。 */
+  addWorkspace: (path: string) => Promise<boolean>;
+  /** 从白名单移除工作区。 */
+  removeWorkspace: (path: string) => Promise<void>;
+  /** 重命名工作区显示名（不动真实目录）。 */
+  renameWorkspace: (path: string, name: string) => Promise<void>;
   setView: (v: FeatureView) => void;
   setRightTab: (t: RightTab) => void;
   toggleRight: (open?: boolean) => void;
@@ -93,6 +110,15 @@ function readDraftPrefs() {
     // 忽略
   }
   return null;
+}
+
+function writeActiveKey(id: string | null) {
+  try {
+    if (id) localStorage.setItem(ACTIVE_KEY, id);
+    else localStorage.removeItem(ACTIVE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 // WS 单例：只连一条 `/ws`，按 threadId 订阅；重连后把当前活跃 thread 重新 subscribe。
@@ -123,9 +149,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   conversations: [],
   activeConversationId: null,
   byThread: {},
+  workspaces: [],
+  currentWorkspace: "",
+  newChatDraft: false,
 
   draftSettings: {
-    cwd: "",
     model: "",
     sandbox: "workspace-write",
     approvalPolicy: "on-request",
@@ -156,22 +184,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    // 载入默认偏好（设置页的默认 cwd/model/沙箱/审批）。
+    // 载入工作区列表与默认偏好（设置页的默认 cwd/model/沙箱/审批）。
+    await get().loadWorkspaces();
     try {
       const st = await apiGet<Settings>("/api/settings");
       const saved = readDraftPrefs();
-      let wsCurrent = "";
-      try {
-        const w = await apiGet<{ current?: string }>("/api/workspaces");
-        wsCurrent = w.current || "";
-      } catch {
-        // 忽略
+      // 白名单还没有当前工作区时，用设置里的 defaultCwd 兜底（根目录 `/` 跳过）。
+      if (!get().currentWorkspace) {
+        const fallback = pickUsableCwd(st.defaultCwd);
+        if (fallback) await get().setCurrentWorkspace(fallback);
       }
       set((s) => ({
         draftSettings: {
-          // 候选顺序：上次草稿 → 设置里的 defaultCwd → 当前工作区。
-          // 根目录 `/` 一律跳过（旧版本可能把它存进过 localStorage，见 pickUsableCwd）。
-          cwd: pickUsableCwd(saved?.cwd, st.defaultCwd, wsCurrent),
           model: saved?.model || st.defaultModel || "",
           sandbox: saved?.sandbox || st.defaultSandbox || s.draftSettings.sandbox,
           approvalPolicy:
@@ -190,15 +214,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().loadProviders(),
     ]);
 
-    // 恢复上次打开的会话。
+    // 恢复上次打开的会话；没有就落在「新对话」草稿页。
     try {
       const last = localStorage.getItem(ACTIVE_KEY);
       if (last && get().conversations.some((c) => c.id === last)) {
         await get().openConversation(last);
+        return;
       }
     } catch {
       // 忽略
     }
+    get().openNewChatDraft();
   },
 
   login: async (password: string) => {
@@ -223,39 +249,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  createConversation: async (opts?: Partial<Conversation>) => {
-    const d = get().draftSettings;
-    const body = {
-      title: opts?.title ?? "",
-      cwd: opts?.cwd ?? d.cwd,
-      model: opts?.model ?? d.model,
-      sandbox: opts?.sandbox ?? d.sandbox,
-      approvalPolicy: opts?.approvalPolicy ?? d.approvalPolicy,
-    };
-    const res = await apiPost<{ data: Conversation }>("/api/conversations", body);
-    set((s) => ({
-      conversations: [res.data, ...s.conversations],
-      activeConversationId: res.data.id,
-      view: "chat",
-    }));
+  loadWorkspaces: async () => {
     try {
-      localStorage.setItem(ACTIVE_KEY, res.data.id);
+      const res = await apiGet<{ data?: WorkspaceEntry[]; current?: string }>("/api/workspaces");
+      set({ workspaces: res.data ?? [], currentWorkspace: res.current ?? "" });
     } catch {
-      // ignore
+      // 未启用工作区白名单时静默（侧栏退化成单列表）
     }
-    return res.data;
+  },
+
+  openNewChatDraft: () => {
+    // 站到草稿页上：清掉当前会话 + 记住这个意图（刷新后还停在这儿）。
+    // 不预建后端记录——首条消息发送时才建（对齐 ccweb 的草稿态新对话）。
+    set({ activeConversationId: null, newChatDraft: true, view: "chat" });
+    writeActiveKey(null);
   },
 
   openConversation: async (id: string) => {
-    set({ activeConversationId: id, view: "chat" });
-    try {
-      localStorage.setItem(ACTIVE_KEY, id);
-    } catch {
-      // ignore
+    set({ activeConversationId: id, newChatDraft: false, view: "chat" });
+    writeActiveKey(id);
+
+    // 对话属于另一个工作区：先把「当前工作区」切过去（对齐 ccweb 的 openConversation）。
+    const convLocal = get().conversations.find((c) => c.id === id);
+    const wsPath = workspaceFor(convLocal?.cwd, get().workspaces);
+    if (wsPath && wsPath !== get().currentWorkspace) {
+      void get().setCurrentWorkspace(wsPath);
     }
 
     // 先从本地会话记录里拿 threadId（草稿可能没有）。
-    let local = get().conversations.find((c) => c.id === id);
+    let local = convLocal;
     // 刷新快照：若未加载，后端 open 会 resume + 拉历史。
     try {
       const res = await apiPost<ConversationOpenResp>(`/api/conversation/${encodeURIComponent(id)}/open`);
@@ -289,6 +311,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         conversations: s.conversations.filter((c) => c.id !== id),
         activeConversationId: s.activeConversationId === id ? null : s.activeConversationId,
       }));
+      if (get().activeConversationId === null) {
+        get().openNewChatDraft();
+      }
     } catch (e) {
       set({ errorBanner: (e as Error).message });
     }
@@ -311,23 +336,35 @@ export const useAppStore = create<AppState>((set, get) => ({
   sendMessage: async (text: string) => {
     const s = get();
     let convId = s.activeConversationId;
-    if (!convId) {
-      // 未开对话直接发送：按当前草稿偏好新建一个。
-      const d = s.draftSettings;
-      await get().createConversation({ cwd: d.cwd, model: d.model, sandbox: d.sandbox, approvalPolicy: d.approvalPolicy });
-      convId = get().activeConversationId;
-      if (!convId) return;
-    }
 
     set({ busy: true, errorBanner: null });
     try {
-      const conv = get().conversations.find((c) => c.id === convId);
-      // 若草稿设了 Plan 模式，发送时走 collaborationMode。
+      if (!convId) {
+        // 草稿页直接发送：此刻才建一条本地会话记录（不预建，避免侧栏堆空「新对话」）。
+        const d = s.draftSettings;
+        const res = await apiPost<{ data: Conversation }>("/api/conversations", {
+          cwd: s.currentWorkspace,
+          model: d.model,
+          sandbox: d.sandbox,
+          approvalPolicy: d.approvalPolicy,
+          collaborationMode: d.planMode ? "plan" : "",
+        });
+        convId = res.data.id;
+        set((st) => ({
+          conversations: [res.data, ...st.conversations],
+          activeConversationId: convId,
+          newChatDraft: false,
+          view: "chat",
+        }));
+        writeActiveKey(convId);
+      }
+
+      // Plan 模式：草稿页看 draftSettings.planMode，已有会话看记录里的 collaborationMode
+      //（两者都由后端按会话记录 / plan 布尔推导，前端不拼 CollaborationMode 联合体，
+      //  免得 settings.model 传空串踩协议必填字段）。
       const planMode = get().draftSettings.planMode;
       const body: Record<string, unknown> = { text };
-      if (planMode || conv?.collaborationMode === "plan") {
-        body.collaborationMode = { mode: "plan", settings: { model: conv?.model || "" } };
-      }
+      if (planMode) body.plan = true;
 
       const res = await apiPost<SendResp>(`/api/conversation/${encodeURIComponent(convId!)}/send`, body);
       set((st) => {
@@ -422,6 +459,60 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return { draftSettings };
     });
+  },
+
+  setCurrentWorkspace: async (path) => {
+    const target = cleanPath(path);
+    if (!target) return;
+    try {
+      await apiPost("/api/workspaces/current", { path: target });
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+      return;
+    }
+    // 新对话页上换工作区 = 在该目录起一条新对话（草稿的 cwd 取 currentWorkspace）。
+    set({ currentWorkspace: target });
+  },
+
+  addWorkspace: async (path) => {
+    const target = cleanPath(path);
+    if (!target) return false;
+    try {
+      const res = await apiPost<{ data: WorkspaceEntry; current?: string }>("/api/workspaces", { path: target });
+      await get().loadWorkspaces();
+      set({ currentWorkspace: res.current || target });
+      return true;
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+      return false;
+    }
+  },
+
+  removeWorkspace: async (path) => {
+    const target = cleanPath(path);
+    if (!target) return;
+    try {
+      await api(`/api/workspaces?path=${encodeURIComponent(target)}`, { method: "DELETE" });
+      await get().loadWorkspaces();
+      // 移除的正好是当前工作区：后端已自动切到剩下的第一个；没有剩下的就回草稿页。
+      if (!get().currentWorkspace && !get().activeConversationId) {
+        get().openNewChatDraft();
+      }
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+    }
+  },
+
+  renameWorkspace: async (path, name) => {
+    const target = cleanPath(path);
+    const trimmed = name.trim();
+    if (!target || !trimmed) return;
+    try {
+      await apiPost("/api/workspaces/rename", { path: target, name: trimmed });
+      await get().loadWorkspaces();
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+    }
   },
 
   setView: (v) => set({ view: v }),

@@ -1,22 +1,18 @@
 import { useAppStore } from "../../store/useAppStore";
-import { IconPanel, IconPlus } from "../common/Icons";
+import { IconPanel } from "../common/Icons";
 
 // TopBar 对齐 ccweb：56px 高、bg-canvas（与主区同色，只画底边线）、左侧标题 + 模式胶囊、右侧图标按钮。
-
-export function TopBar({
-  onOpenMobileSidebar,
-  onToggleSidebar,
-}: {
-  onOpenMobileSidebar: () => void;
-  onToggleSidebar: () => void;
-}) {
+//
+// 侧栏的收起/展开开关只在左侧栏自己的品牌行里（对齐 ccweb）：桌面收起后侧栏变成
+// 64px 图标栏，点品牌 Mark 展开；页头再摆一颗同一个图标只会让人分不清。移动端
+// 抽屉入口（md:hidden）保留。
+export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => void }) {
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
   const byThread = useAppStore((s) => s.byThread);
   const rightOpen = useAppStore((s) => s.rightOpen);
   const toggleRight = useAppStore((s) => s.toggleRight);
   const view = useAppStore((s) => s.view);
-  const createConversation = useAppStore((s) => s.createConversation);
 
   const conv = conversations.find((c) => c.id === activeId) || null;
   const snap = conv?.threadId ? byThread[conv.threadId]?.snapshot : null;
@@ -31,21 +27,12 @@ export function TopBar({
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-3 md:px-4">
       <div className="flex min-w-0 items-center gap-2">
+        {/* 只有移动端的抽屉入口：桌面收起侧栏的开关在侧栏自己的品牌行里 */}
         <button
           type="button"
           onClick={onOpenMobileSidebar}
           aria-label="打开侧栏"
           className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden"
-        >
-          <IconPanel size={17} />
-        </button>
-        {/* 桌面侧栏收起时的展开按钮 */}
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          aria-label="切换侧栏"
-          title="切换侧栏"
-          className="hidden rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink lg:block"
         >
           <IconPanel size={17} />
         </button>
@@ -67,16 +54,6 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-1">
-        {view === "chat" && !conv && (
-          <button
-            type="button"
-            onClick={() => void createConversation()}
-            title="新建对话"
-            className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
-          >
-            <IconPlus size={17} />
-          </button>
-        )}
         <button
           type="button"
           onClick={() => toggleRight()}

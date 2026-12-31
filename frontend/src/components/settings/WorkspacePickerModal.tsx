@@ -62,7 +62,7 @@ export function WorkspacePickerModal({
 
   // 打开时：列起点目录 + 现查「已授权目录」（用户可能在别处改过授权）。
   useEffect(() => {
-    void load(useAppStore.getState().draftSettings.cwd || "", false);
+    void load(useAppStore.getState().currentWorkspace || "", false);
     void (async () => {
       const out: WorkspaceEntry[] = [];
       const seen = new Set<string>();
