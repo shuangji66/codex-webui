@@ -823,11 +823,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
-// 未登录事件（401）切到登录页。
-window.addEventListener("codexwebui:unauthorized", () => {
-  if (useAppStore.getState().needsLogin) return;
-  useAppStore.setState({ needsLogin: true });
-});
+// 未登录事件（401）切到登录页。SSR / node 单测环境没有 window：那里不挂监听，
+// 否则任何 import 到本 store 的组件单测都会在加载期就 ReferenceError。
+if (typeof window !== "undefined") {
+  window.addEventListener("codexwebui:unauthorized", () => {
+    if (useAppStore.getState().needsLogin) return;
+    useAppStore.setState({ needsLogin: true });
+  });
+}
 
 // 调试辅助（挂 window 方便浏览器控制台排障，不影响生产逻辑）。
 if (typeof window !== "undefined") {

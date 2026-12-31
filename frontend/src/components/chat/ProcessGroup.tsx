@@ -1,22 +1,25 @@
 import { useState, type ReactNode } from "react";
 import type { Item } from "../../transport/types";
-import { IconChevronRight, IconSpark, IconTerminal, IconFile, IconSearch, IconSliders, IconEye, IconClock, IconGit, IconPlug } from "../common/Icons";
+import { IconChevronRight } from "../common/Icons";
 import { dominantCategory, groupTitle, type ToolCategory } from "../../lib/process";
+import { stepIcon } from "./StepIcon";
+import type { StepKind } from "../../lib/steps";
 
-const ICONS: Record<ToolCategory, (p: { size?: number; className?: string }) => ReactNode> = {
-  read: IconEye,
-  edit: IconFile,
-  commands: IconTerminal,
-  webSearch: IconSearch,
-  imageGen: IconSpark,
-  subagents: IconSpark,
-  plan: IconSliders,
-  tools: IconPlug,
-  analysis: IconSpark,
-  context: IconSpark,
-  review: IconGit,
-  wait: IconClock,
-  hook: IconSpark,
+/** 组头图标：取组里占主导的那一类步骤（与卡片同一份图标映射，见 `stepIcon`）。 */
+const CATEGORY_STEP_KIND: Record<ToolCategory, StepKind> = {
+  commands: "command",
+  edit: "edit",
+  read: "read",
+  webSearch: "web",
+  tools: "tool",
+  plan: "plan",
+  review: "review",
+  context: "context",
+  wait: "wait",
+  hook: "hook",
+  imageGen: "imageGen",
+  subagents: "subagents",
+  analysis: "thinking",
 };
 
 /**
@@ -44,7 +47,7 @@ export function ProcessGroup({
 }) {
   const [open, setOpen] = useState(false);
   const title = groupTitle(items, running ? "running" : "done", locale);
-  const Icon = ICONS[dominantCategory(items)] ?? IconSpark;
+  const icon = stepIcon(CATEGORY_STEP_KIND[dominantCategory(items)] ?? "thinking", 12);
 
   return (
     <div>
@@ -58,7 +61,7 @@ export function ProcessGroup({
           size={12}
           className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`}
         />
-        <Icon size={12} className="shrink-0" />
+        <span className="shrink-0">{icon}</span>
         <span className="min-w-0 flex-1 truncate text-ink-2">{title}</span>
       </button>
       {open && (

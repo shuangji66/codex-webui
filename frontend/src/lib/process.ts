@@ -13,19 +13,8 @@
 //
 // 分组只影响渲染：Item 本身、id、顺序、转录回放都不动。
 import type { Item, Turn } from "../transport/types";
-import {
-  collabView,
-  commandView,
-  fileChangeView,
-  genericToolView,
-  imageViewPath,
-  planItemText,
-  reasoningText,
-  sleepView,
-  str,
-  subAgentActivityView,
-  webSearchView,
-} from "./items";
+import { str } from "./items";
+import { stepKind, stepRunning, stepSummary, type StepKind } from "./steps";
 
 /** 工具按「用户在做什么」归类，组头文案与图标都用它。 */
 export type ToolCategory =
@@ -84,95 +73,34 @@ export function isProcessItem(it: Item): boolean {
   return PROCESS_TYPES.has(it.type);
 }
 
+const CATEGORY_OF_STEP: Record<StepKind, ToolCategory> = {
+  command: "commands",
+  edit: "edit",
+  read: "read",
+  web: "webSearch",
+  tool: "tools",
+  plan: "plan",
+  review: "review",
+  context: "context",
+  wait: "wait",
+  hook: "hook",
+  imageGen: "imageGen",
+  subagents: "subagents",
+  thinking: "analysis",
+};
+
 export function itemCategory(it: Item): ToolCategory {
-  switch (it.type) {
-    case "commandExecution":
-      return "commands";
-    case "fileChange":
-      return "edit";
-    case "webSearch":
-      return "webSearch";
-    case "imageView":
-      return "read";
-    case "plan":
-      return "plan";
-    case "enteredReviewMode":
-    case "exitedReviewMode":
-      return "review";
-    case "contextCompaction":
-      return "context";
-    case "sleep":
-      return "wait";
-    case "hookPrompt":
-      return "hook";
-    case "imageGeneration":
-      return "imageGen";
-    case "collabAgentToolCall":
-    case "subAgentActivity":
-      return "subagents";
-    case "reasoning":
-      return "analysis";
-    default:
-      return "tools";
-  }
+  return CATEGORY_OF_STEP[stepKind(it)];
 }
 
-/** 一步过程的一行摘要（组头 / 行标题用）。 */
+/** 一步过程的一行摘要（组头 / 行标题用）：口径在 `lib/steps.stepSummary`。 */
 export function itemSummary(it: Item): string {
-  switch (it.type) {
-    case "commandExecution":
-      return firstLine(commandView(it).command);
-    case "fileChange":
-      return firstLine(
-        fileChangeView(it)
-          .map((c) => c.path)
-          .filter(Boolean)
-          .join(", "),
-      );
-    case "webSearch": {
-      const v = webSearchView(it);
-      return firstLine(v.query || v.url);
-    }
-    case "imageView":
-      return firstLine(imageViewPath(it));
-    case "sleep":
-      return `${(sleepView(it) / 1000).toFixed(1)}s`;
-    case "plan":
-      return firstLine(planItemText(it));
-    case "reasoning": {
-      const { summary, content } = reasoningText(it);
-      return firstLine(summary || content);
-    }
-    case "mcpToolCall":
-    case "dynamicToolCall":
-    case "functionCallOutput":
-      return firstLine(genericToolView(it).title);
-    // 子代理：组头 / 行标题要一句人话摘要。以前走 default 读 raw.review → 空串，
-    // 简洁档组头只剩「正在协调子代理」四个字。
-    case "collabAgentToolCall": {
-      const v = collabView(it);
-      return firstLine(v.prompt || v.model || v.tool);
-    }
-    case "subAgentActivity": {
-      const v = subAgentActivityView(it);
-      return firstLine(v.agentPath || v.agentThreadId || v.kind);
-    }
-    default:
-      return firstLine(str(it.raw.review) || str(it.raw.revisedPrompt));
-  }
+  return stepSummary(it);
 }
 
-function firstLine(s: string): string {
-  const line = (s || "").split("\n").find((l) => l.trim()) ?? "";
-  return line.trim().replace(/\s+/g, " ");
-}
-
-/** 一条过程是否还在跑（没有终态）。 */
+/** 一条过程是否还在跑（没有终态）：口径在 `lib/steps.stepRunning`。 */
 export function itemRunning(it: Item): boolean {
-  if (it.completedAtMs != null) return false;
-  const status = str(it.raw.status);
-  if (!status) return false;
-  return status === "inProgress" || status === "pendingInit" || status === "running";
+  return stepRunning(it);
 }
 
 export type ProcessEntry =

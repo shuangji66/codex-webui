@@ -1,10 +1,17 @@
-import { useState } from "react";
+// ItemCard 按 ThreadItem.type 分派渲染。
+//
+// 过程步骤（工具调用、思考、等待、子代理…）**统一走 `StepShell`**：步骤名 / 摘要 /
+// 状态从 `lib/steps` 取（口径对齐 ccweb 的 `toolLabel` / `toolSummary` / `toolStatus`
+// 与 DSH 的 `tool-call-model`），各类型只负责「展开后看到什么」（正文）。
+// 正文与用户消息（agentMessage / userMessage）不进外壳，始终可见。
+//
+// `dense` 由「过程展示」档位决定（见 lib/viewMode）：简洁 / 标准档为 true（过程项压成
+// 一行、点开看正文），详细档为 false（完整卡片、正文默认铺开）。
 import type { Item } from "../../transport/types";
 import {
   agentMessageText,
   collabView,
   commandView,
-  fileChangeStatus,
   fileChangeView,
   genericToolView,
   hookPromptText,
@@ -17,15 +24,20 @@ import {
   userMessageText,
   webSearchView,
 } from "../../lib/items";
+import {
+  fileChangeStat,
+  stepKind,
+  stepSummary,
+  stepTitle,
+  type StepStatus,
+} from "../../lib/steps";
 import { Markdown } from "./Markdown";
 import { ThinkingBlock } from "./ThinkingBlock";
+import { StepShell } from "./StepShell";
+import { stepIcon } from "./StepIcon";
 import { useAppStore } from "../../store/useAppStore";
 import { formatElapsed } from "../../lib/backgroundTerminals";
 
-// ItemCard 按 ThreadItem.type 分派渲染。
-//
-// `dense` 由「过程展示」档位决定（见 lib/viewMode）：简洁 / 标准档为 true（过程项压成
-// 一行、点开看正文），详细档为 false（完整卡片、直接铺开）。正文与用户消息不受它影响。
 export function ItemCard({
   item,
   streamCommand,
@@ -50,33 +62,39 @@ export function ItemCard({
     case "fileChange":
       return <FileChangeCard item={item} dense={dense} />;
     case "plan":
-      return <PlanItemCard item={item} />;
+      return <PlanItemCard item={item} dense={dense} />;
     case "collabAgentToolCall":
-      return <CollabCard item={item} />;
+      return <CollabCard item={item} dense={dense} />;
     case "subAgentActivity":
-      return <SubAgentActivityCard item={item} />;
+      return <SubAgentActivityCard item={item} dense={dense} />;
     case "webSearch":
-      return <WebSearchCard item={item} />;
+      return <WebSearchCard item={item} dense={dense} />;
     case "mcpToolCall":
     case "dynamicToolCall":
     case "functionCallOutput":
       return <GenericToolCard item={item} dense={dense} />;
     case "imageView":
-      return <ImageViewCard item={item} />;
+      return <SimpleStep item={item} dense={dense} body={imageViewPath(item)} />;
     case "sleep":
-      return <SimpleLine label="等待" text={`${(sleepView(item) / 1000).toFixed(1)} 秒`} />;
+      return <SimpleStep item={item} dense={dense} body={`等待 ${(sleepView(item) / 1000).toFixed(1)} 秒`} />;
     case "hookPrompt":
-      return <SimpleLine label="Hook 提示" text={hookPromptText(item)} />;
+      return <SimpleStep item={item} dense={dense} body={hookPromptText(item)} />;
     case "enteredReviewMode":
-      return <SimpleLine label="进入代码评审" text={str(item.raw.review)} />;
+      return <SimpleStep item={item} dense={dense} body={str(item.raw.review)} />;
     case "exitedReviewMode":
-      return <SimpleLine label="退出代码评审" text={str(item.raw.review)} />;
+      return <SimpleStep item={item} dense={dense} body={str(item.raw.review)} />;
     case "imageGeneration":
-      return <SimpleLine label="图片生成" text={str(item.raw.revisedPrompt) || str(item.raw.status)} />;
+      return (
+        <SimpleStep
+          item={item}
+          dense={dense}
+          body={str(item.raw.revisedPrompt) || str(item.raw.savedPath) || str(item.raw.status)}
+        />
+      );
     case "contextCompaction":
-      return <SimpleLine label="上下文压缩" text="已压缩历史上下文以继续对话" />;
+      return <SimpleStep item={item} dense={dense} body="已压缩历史上下文以继续对话" />;
     default:
-      return <SimpleLine label={item.type} text="" />;
+      return <SimpleStep item={item} dense={dense} body="" />;
   }
 }
 
@@ -157,30 +175,21 @@ function ProposedPlan({ text }: { text: string }) {
   );
 }
 
-function statusBadge(status: string, exitCode?: number): { text: string; cls: string } {
-  switch (status) {
-    case "inProgress":
-      return { text: "执行中…", cls: "text-brand" };
-    case "completed":
-      return {
-        text: exitCode != null && exitCode !== 0 ? `退出码 ${exitCode}` : "完成",
-        cls: exitCode != null && exitCode !== 0 ? "text-danger" : "text-ok",
-      };
-    case "failed":
-      return { text: `失败${exitCode != null ? ` (${exitCode})` : ""}`, cls: "text-danger" };
-    case "declined":
-      return { text: "已拒绝", cls: "text-danger" };
-    case "interrupted":
-      return { text: "已中断", cls: "text-muted" };
-    default:
-      return { text: status, cls: "text-muted" };
-  }
+/** 后台会话徽章（unified exec 转入后台的命令）。 */
+function BackgroundBadge({ processId }: { processId?: string }) {
+  return (
+    <span
+      className="shrink-0 rounded bg-brand-soft px-1 text-[10px] text-brand"
+      title={`后台会话（processId ${processId || "未知"}）`}
+    >
+      后台
+    </span>
+  );
 }
 
 /**
- * 命令卡片。
- *
- * 紧凑档（`dense`）：一行「$ 命令 + 状态」，点开才看输出；详细档：卡片铺开、默认展开。
+ * 命令卡片：外壳走 `StepShell`（步骤名「运行命令」+ 命令首行摘要），正文是
+ * 「目录 + 输出 + 模型写入的 stdin」。
  *
  * 后台会话（unified exec）：codex 的命令超时后会转入后台，item 上带 `processId`
  * 与 `source=unifiedExecStartup|unifiedExecInteraction`。这类命令还在跑时不是
@@ -196,155 +205,83 @@ function CommandCard({
   streamOutput?: string;
   dense: boolean;
 }) {
-  const [open, setOpen] = useState(!dense);
   const v = commandView(item);
-  const badge = statusBadge(v.status, v.exitCode);
   const out = v.output || streamOutput || "";
   const background = Boolean(v.processId) || v.source.startsWith("unifiedExec");
   const elapsed = v.durationMs !== undefined ? formatElapsed(v.durationMs) : "";
   const inputs = Array.isArray(item.raw.terminalInputs)
     ? (item.raw.terminalInputs as unknown[]).map((x) => String(x))
     : undefined;
-
-  if (dense) {
-    return (
-      <div>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-muted hover:bg-panel-strong/60 hover:text-ink"
-        >
-          <span className="shrink-0 text-faint">$</span>
-          <code className="mono min-w-0 flex-1 truncate text-ink-2">{v.command}</code>
-          {background && (
-            <span
-              className="shrink-0 rounded bg-brand-soft px-1 text-[10px] text-brand"
-              title={`后台会话（processId ${v.processId || "未知"}）`}
-            >
-              后台
-            </span>
-          )}
-          {elapsed && <span className="shrink-0 text-[10.5px] text-faint">{elapsed}</span>}
-          <span className={`shrink-0 text-[11px] ${badge.cls}`}>{badge.text}</span>
-        </button>
-        {open && (
-          <div className="px-2 pb-1.5 pt-1">
-            <CommandOutput cwd={v.cwd} out={out} inputs={inputs} />
-          </div>
-        )}
-      </div>
-    );
-  }
+  const hasBody = Boolean(out || v.cwd || (inputs && inputs.length > 0));
 
   return (
-    <div className="my-2 rounded-xl border border-line bg-panel overflow-hidden">
-      <button
-        type="button"
-        className="w-full text-left px-3 py-2 flex items-center justify-between gap-2"
-        onClick={() => setOpen(!open)}
-      >
-        <div className="min-w-0 flex items-center gap-2">
-          <span className="text-xs text-muted shrink-0">$</span>
-          <code className="mono text-xs text-ink truncate">{v.command}</code>
-          {background && (
-            <span
-              className="shrink-0 rounded bg-brand-soft px-1 text-[10px] text-brand"
-              title={`后台会话（processId ${v.processId || "未知"}）`}
-            >
-              后台
-            </span>
-          )}
-        </div>
-        <div className={`text-xs shrink-0 ${badge.cls}`}>
-          {elapsed && <span className="mr-2 text-faint">{elapsed}</span>}
-          {badge.text}
-        </div>
-      </button>
-      {open && (out || v.cwd || (inputs && inputs.length > 0)) && (
-        <div className="border-t border-line px-3 py-2 bg-panel-strong/50">
-          <CommandOutput cwd={v.cwd} out={out} inputs={inputs} />
-        </div>
-      )}
-    </div>
+    <StepShell
+      item={item}
+      dense={dense}
+      icon={stepIcon("command")}
+      title={stepTitle(item)}
+      summary={stepSummary(item)}
+      meta={
+        <>
+          {background && <BackgroundBadge processId={v.processId} />}
+          {elapsed && <span className="shrink-0 text-[10.5px] text-faint">{elapsed}</span>}
+        </>
+      }
+    >
+      {hasBody ? <CommandOutput cwd={v.cwd} out={out} inputs={inputs} /> : undefined}
+    </StepShell>
   );
 }
 
+/** 命令正文：目录 + 输出 + 模型写入的 stdin。 */
 function CommandOutput({ cwd, out, inputs }: { cwd: string; out: string; inputs?: string[] }) {
   return (
-    <>
-      {cwd && <div className="text-[11px] text-faint mb-1 mono">{cwd}</div>}
-      <pre className="mono text-xs text-ink-2 whitespace-pre-wrap break-all max-h-72 overflow-y-auto m-0">
+    <div className="space-y-1">
+      {cwd && <div className="mono text-[11px] text-faint">{cwd}</div>}
+      <pre className="mono m-0 max-h-72 overflow-y-auto whitespace-pre-wrap break-all text-xs text-ink-2">
         {out || "(暂无输出)"}
       </pre>
       {inputs && inputs.length > 0 && (
         <div className="mt-1.5 border-t border-line pt-1.5">
           <div className="mb-0.5 text-[10.5px] text-faint">模型写入的 stdin（write_stdin）</div>
           {inputs.map((s, i) => (
-            <pre
-              key={i}
-              className="mono m-0 whitespace-pre-wrap break-all text-[11px] text-ink-2"
-            >
+            <pre key={i} className="mono m-0 whitespace-pre-wrap break-all text-[11px] text-ink-2">
               → {JSON.stringify(s)}
             </pre>
           ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-function FileChangeCard({ item, dense }: { item: Item; dense: boolean }) {
-  const [open, setOpen] = useState(!dense);
-  const changes = fileChangeView(item);
-  const st = statusBadge(fileChangeStatus(item));
-
-  if (dense) {
-    const paths = changes.map((c) => c.path).filter(Boolean);
-    return (
-      <div>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-muted hover:bg-panel-strong/60 hover:text-ink"
-        >
-          <span className="min-w-0 flex-1 truncate text-ink-2">
-            文件修改（{changes.length}）{paths.length > 0 && <span className="ml-1 text-faint">{paths.join(", ")}</span>}
-          </span>
-          <span className={`shrink-0 text-[11px] ${st.cls}`}>{st.text}</span>
-        </button>
-        {open && (
-          <div className="px-2 pb-1.5 pt-1">
-            <FileChangeBody changes={changes} />
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="my-2 rounded-xl border border-line bg-panel overflow-hidden">
-      <button
-        type="button"
-        className="w-full text-left px-3 py-2 flex items-center justify-between"
-        onClick={() => setOpen(!open)}
-      >
-        <span className="text-xs font-medium text-ink">文件修改（{changes.length}）</span>
-        <span className={`text-xs ${st.cls}`}>{st.text}</span>
-      </button>
-      {open && (
-        <div className="border-t border-line">
-          <FileChangeBody changes={changes} />
         </div>
       )}
     </div>
   );
 }
 
+function FileChangeCard({ item, dense }: { item: Item; dense: boolean }) {
+  const changes = fileChangeView(item);
+  const stat = fileChangeStat(item);
+
+  return (
+    <StepShell
+      item={item}
+      dense={dense}
+      icon={stepIcon("edit")}
+      title={`${stepTitle(item)}（${changes.length}）`}
+      summary={stepSummary(item)}
+      meta={
+        (stat.added > 0 || stat.removed > 0) && (
+          <span className="shrink-0 text-[10.5px]">
+            <span className="text-ok">+{stat.added}</span> <span className="text-danger">−{stat.removed}</span>
+          </span>
+        )
+      }
+    >
+      <FileChangeBody changes={changes} />
+    </StepShell>
+  );
+}
+
 function FileChangeBody({ changes }: { changes: ReturnType<typeof fileChangeView> }) {
   return (
-    <div className="divide-y divide-line">
+    <div className="divide-y divide-line rounded-lg border border-line bg-canvas">
       {changes.map((c, idx) => (
         <div key={`${c.path}-${idx}`} className="px-3 py-2">
           <div className="flex items-center gap-2 text-xs mb-1">
@@ -353,7 +290,7 @@ function FileChangeBody({ changes }: { changes: ReturnType<typeof fileChangeView
             {c.movePath && <span className="text-muted mono">→ {c.movePath}</span>}
           </div>
           {c.diff && (
-            <pre className="mono text-[11.5px] leading-relaxed overflow-x-auto m-0 rounded bg-canvas p-2 border border-line">
+            <pre className="mono m-0 overflow-x-auto whitespace-pre-wrap break-all rounded border border-line bg-code p-2 text-[11.5px] leading-relaxed text-code-ink">
               {c.diff.split("\n").map((line, i) => (
                 <div
                   key={i}
@@ -388,43 +325,36 @@ function KindBadge({ kind }: { kind: string }) {
   return <span className={`px-1.5 py-0.5 rounded text-[11px] ${cls}`}>{map[kind] || kind}</span>;
 }
 
-function PlanItemCard({ item }: { item: Item }) {
+function PlanItemCard({ item, dense }: { item: Item; dense: boolean }) {
   const text = planItemText(item);
   return (
-    <div className="my-2 rounded-xl border border-brand/30 bg-brand-soft/30 px-4 py-3">
-      <div className="text-xs font-semibold text-brand mb-1">计划</div>
-      <div className="md text-sm text-ink">
+    <StepShell item={item} dense={dense} icon={stepIcon("plan")} title={stepTitle(item)} summary={stepSummary(item)}>
+      <div className="md rounded-lg border border-brand/30 bg-brand-soft/30 px-3 py-2 text-sm text-ink">
         <Markdown text={text} />
       </div>
-    </div>
+    </StepShell>
   );
 }
 
-const COLLAB_LABELS: Record<string, string> = {
-  spawnAgent: "派生子代理",
-  sendInput: "给子代理发消息",
-  resumeAgent: "恢复子代理",
-  wait: "等待子代理",
-  closeAgent: "关闭子代理",
-  sendMessage: "发送消息给子代理",
-  followupTask: "追加子代理任务",
-  interruptAgent: "中断子代理",
-  listAgents: "列出子代理",
+/**
+ * CollabAgentStatus（子代理状态机：agentsStates[threadId].status）→ 步骤状态。
+ *
+ * 只给**单个子代理行**用：协作工具调用自己的 `status` 是
+ * CollabAgentToolCallStatus（inProgress / completed / failed / interrupted），
+ * 走 `stepStatus(item)` 那一套，别把两张表混用。
+ */
+const AGENT_STATUS: Record<string, StepStatus> = {
+  pendingInit: { tone: "run", label: "准备中" },
+  running: { tone: "run", label: "运行中" },
+  completed: { tone: "ok", label: "已完成" },
+  interrupted: { tone: "warn", label: "已中断" },
+  errored: { tone: "fail", label: "出错" },
+  shutdown: { tone: "off", label: "已关闭" },
+  notFound: { tone: "fail", label: "找不到" },
 };
 
-/** CollabAgentStatus（子代理状态机）→ 中文标签 + 颜色。 */
-const AGENT_STATUS: Record<string, { text: string; cls: string }> = {
-  pendingInit: { text: "准备中", cls: "text-muted" },
-  running: { text: "运行中", cls: "text-brand" },
-  completed: { text: "已完成", cls: "text-ok" },
-  interrupted: { text: "已中断", cls: "text-warn" },
-  errored: { text: "出错", cls: "text-danger" },
-  shutdown: { text: "已关闭", cls: "text-muted" },
-  notFound: { text: "找不到", cls: "text-danger" },
-};
-
-function agentStatusLabel(status: string): { text: string; cls: string } {
-  return AGENT_STATUS[status] ?? { text: status || "未知", cls: "text-muted" };
+function agentStatus(status: string): StepStatus {
+  return AGENT_STATUS[status] ?? { tone: "off", label: status || "未知" };
 }
 
 /** 子代理 thread 的短 id（UUID 太长，列表里只取前 8 位）。 */
@@ -432,182 +362,147 @@ function shortID(id: string): string {
   return id ? `${id.slice(0, 8)}…` : "";
 }
 
-function CollabCard({ item }: { item: Item }) {
+function CollabCard({ item, dense }: { item: Item; dense: boolean }) {
   const v = collabView(item);
   const showSubagent = useAppStore((s) => s.showSubagent);
-  const label = COLLAB_LABELS[v.tool] || v.tool;
-  const st = statusBadge(v.status);
-  // 点一下打开子代理的对话（右侧栏 subagent 标签）。只有一个接收方时才可点——
-  // 多个子代理时不知道该开哪个，交给下面每个子代理行自己的入口。
   const single = v.receiverThreadIds.length === 1 ? v.receiverThreadIds[0] : "";
   const openOne = () => {
-    if (single) showSubagent(single, v.prompt ? v.prompt.split("\n")[0].slice(0, 40) : label);
+    if (single) showSubagent(single, v.prompt ? v.prompt.split("\n")[0].slice(0, 40) : stepTitle(item));
   };
+
   return (
-    <div className="my-2 rounded-xl border border-line bg-panel px-3 py-2.5">
-      <div className="flex items-center justify-between text-xs">
-        <span className="font-medium text-ink">
-          [子代理] {label} {v.model && <span className="text-muted font-normal">({v.model})</span>}
-          {v.reasoningEffort && (
-            <span className="text-muted font-normal"> · {v.reasoningEffort}</span>
-          )}
-        </span>
-        <span className={st.cls}>{st.text}</span>
+    <StepShell
+      item={item}
+      dense={dense}
+      icon={stepIcon("subagents")}
+      title={stepTitle(item)}
+      summary={stepSummary(item)}
+      meta={v.reasoningEffort && <span className="shrink-0 text-[10.5px] text-faint">{v.reasoningEffort}</span>}
+    >
+      <div className="space-y-2 rounded-lg border border-line bg-canvas px-3 py-2">
+        {v.model && (
+          <div className="text-[11px] text-muted">
+            模型：<span className="mono text-ink-2">{v.model}</span>
+          </div>
+        )}
+        {v.prompt && (
+          <div className="text-xs text-muted whitespace-pre-wrap break-words line-clamp-4">{v.prompt}</div>
+        )}
+        {v.agents.length > 0 && (
+          <div className="space-y-1">
+            {v.agents.map((a) => {
+              const as = agentStatus(a.status);
+              return (
+                <div key={a.threadId} className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                  <button
+                    type="button"
+                    onClick={() => showSubagent(a.threadId, a.message || stepTitle(item))}
+                    title="打开子代理对话"
+                    className="mono text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
+                  >
+                    {shortID(a.threadId)}
+                  </button>
+                  <span className={`rounded bg-panel-strong px-1.5 ${toneClass(as.tone)}`}>{as.label}</span>
+                  {a.message && <span className="max-w-full truncate">{a.message}</span>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {/* 没有 agentsStates（例如 spawn 刚发出、状态还没回来）时，用 receiverThreadIds
+            给一个入口：子代理已经存在了，只是状态未知。 */}
+        {v.agents.length === 0 && v.receiverThreadIds.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {v.receiverThreadIds.map((id) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => showSubagent(id, stepTitle(item))}
+                title="打开子代理对话"
+                className="mono text-[11px] text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
+              >
+                {shortID(id)}
+              </button>
+            ))}
+          </div>
+        )}
+        {v.agents.length === 1 && single && (
+          <button type="button" onClick={openOne} className="text-[11px] text-brand hover:underline">
+            查看子代理对话 →
+          </button>
+        )}
       </div>
-      {v.prompt && (
-        <div className="mt-1.5 text-xs text-muted whitespace-pre-wrap break-words line-clamp-4">
-          {v.prompt}
-        </div>
-      )}
-      {v.agents.length > 0 && (
-        <div className="mt-2 space-y-1">
-          {v.agents.map((a) => {
-            const as = agentStatusLabel(a.status);
-            return (
-              <div key={a.threadId} className="text-[11px] text-muted flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => showSubagent(a.threadId, a.message || label)}
-                  title="打开子代理对话"
-                  className="mono text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
-                >
-                  {shortID(a.threadId)}
-                </button>
-                <span className={`px-1.5 rounded bg-panel-strong ${as.cls}`}>{as.text}</span>
-                {a.message && <span className="truncate max-w-full">{a.message}</span>}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {/* 没有 agentsStates（例如 spawn 刚发出、状态还没回来）时，用 receiverThreadIds
-          给一个入口：子代理已经存在了，只是状态未知。 */}
-      {v.agents.length === 0 && v.receiverThreadIds.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {v.receiverThreadIds.map((id) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => showSubagent(id, label)}
-              title="打开子代理对话"
-              className="mono text-[11px] text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
-            >
-              {shortID(id)}
-            </button>
-          ))}
-        </div>
-      )}
-      {v.agents.length === 1 && single && (
-        <button
-          type="button"
-          onClick={openOne}
-          className="mt-2 text-[11px] text-brand hover:underline"
-        >
-          查看子代理对话 →
-        </button>
-      )}
-    </div>
+    </StepShell>
   );
 }
 
-function SubAgentActivityCard({ item }: { item: Item }) {
+function SubAgentActivityCard({ item, dense }: { item: Item; dense: boolean }) {
   const v = subAgentActivityView(item);
   const showSubagent = useAppStore((s) => s.showSubagent);
-  const labelMap: Record<string, string> = {
-    started: "子代理已启动",
-    interacted: "与子代理交互",
-    interrupted: "子代理已中断",
-    completed: "子代理已完成",
-  };
   return (
-    <div className="my-1 text-xs text-muted flex items-center gap-2 flex-wrap">
-      <span>└</span>
-      <span>{labelMap[v.kind] || v.kind}</span>
+    <StepShell
+      item={item}
+      dense={dense}
+      icon={stepIcon("subagents")}
+      title={stepTitle(item)}
+      summary={v.agentPath || v.agentThreadId}
+      meta={v.model && <span className="shrink-0 text-[10.5px] text-faint">{v.model}</span>}
+    >
       {v.agentThreadId ? (
-        <button
-          type="button"
-          onClick={() => showSubagent(v.agentThreadId, v.agentPath || "子代理")}
-          title="打开子代理对话"
-          className="mono text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
-        >
-          {shortID(v.agentThreadId)}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+          <button
+            type="button"
+            onClick={() => showSubagent(v.agentThreadId, v.agentPath || "子代理")}
+            title="打开子代理对话"
+            className="mono text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
+          >
+            {shortID(v.agentThreadId)}
+          </button>
+          {v.agentPath && <span className="mono text-ink-2">{v.agentPath}</span>}
+        </div>
       ) : (
-        v.agentPath && <span className="mono text-ink-2">{v.agentPath}</span>
+        <div className="text-xs text-muted">{v.agentPath || "没有子代理 id"}</div>
       )}
-      {v.model && <span className="text-faint">{v.model}</span>}
-    </div>
+    </StepShell>
   );
 }
 
-function WebSearchCard({ item }: { item: Item }) {
+function WebSearchCard({ item, dense }: { item: Item; dense: boolean }) {
   const v = webSearchView(item);
   return (
-    <div className="my-1.5 rounded-lg border border-line bg-panel px-3 py-2 flex items-center justify-between gap-2">
-      <span className="text-xs text-muted shrink-0">网页搜索</span>
-      <span className="text-xs text-ink truncate flex-1 text-right">{v.query || v.url || "(搜索中)"}</span>
-    </div>
+    <StepShell item={item} dense={dense} icon={stepIcon("web")} title={stepTitle(item)} summary={stepSummary(item)}>
+      <div className="space-y-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink-2">
+        <div className="whitespace-pre-wrap break-words">{v.query || v.url || "(搜索中)"}</div>
+        {v.url && v.query && <div className="mono truncate text-[11px] text-muted">{v.url}</div>}
+      </div>
+    </StepShell>
   );
 }
 
 function GenericToolCard({ item, dense }: { item: Item; dense: boolean }) {
-  const [open, setOpen] = useState(false);
   const v = genericToolView(item);
-  const st = statusBadge(v.status);
-
-  if (dense) {
-    return (
-      <div>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-muted hover:bg-panel-strong/60 hover:text-ink"
-        >
-          <span className="min-w-0 flex-1 truncate text-ink-2">
-            <span className="mr-1.5 text-faint">{v.subtitle || item.type}</span>
-            {v.title}
-          </span>
-          <span className={`shrink-0 text-[11px] ${st.cls}`}>{st.text}</span>
-        </button>
-        {open && (
-          <div className="px-2 pb-1.5 pt-1">
-            <GenericToolBody v={v} />
-          </div>
-        )}
-      </div>
-    );
-  }
-
+  const hasBody = Boolean(v.input || v.output || v.error);
   return (
-    <div className="my-1.5 rounded-lg border border-line bg-panel">
-      <button
-        type="button"
-        className="w-full text-left px-3 py-2 flex items-center justify-between gap-2"
-        onClick={() => setOpen(!open)}
-      >
-        <span className="text-xs text-ink truncate">
-          <span className="text-muted mr-2">{v.subtitle || item.type}</span>
-          {v.title}
-        </span>
-        <span className={`text-xs shrink-0 ${st.cls}`}>{st.text}</span>
-      </button>
-      {open && (
-        <div className="px-3 pb-2 border-t border-line space-y-2">
-          <GenericToolBody v={v} />
-        </div>
-      )}
-    </div>
+    <StepShell
+      item={item}
+      dense={dense}
+      icon={stepIcon(stepKind(item))}
+      title={stepTitle(item)}
+      summary={v.title}
+      meta={v.subtitle && <span className="shrink-0 text-[10.5px] text-faint">{v.subtitle}</span>}
+    >
+      {hasBody ? <GenericToolBody v={v} /> : undefined}
+    </StepShell>
   );
 }
 
 function GenericToolBody({ v }: { v: ReturnType<typeof genericToolView> }) {
   return (
-    <>
+    <div className="space-y-2 rounded-lg border border-line bg-canvas px-3 py-2">
       {v.input && (
         <div>
-          <div className="text-[11px] text-faint mt-1">输入</div>
-          <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-all m-0 max-h-40 overflow-y-auto">
+          <div className="text-[11px] text-faint">输入</div>
+          <pre className="mono m-0 max-h-40 overflow-y-auto whitespace-pre-wrap break-all text-[11px] text-ink-2">
             {v.input}
           </pre>
         </div>
@@ -615,29 +510,49 @@ function GenericToolBody({ v }: { v: ReturnType<typeof genericToolView> }) {
       {v.output && (
         <div>
           <div className="text-[11px] text-faint">输出</div>
-          <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-all m-0 max-h-48 overflow-y-auto">
+          <pre className="mono m-0 max-h-48 overflow-y-auto whitespace-pre-wrap break-all text-[11px] text-ink-2">
             {v.output}
           </pre>
         </div>
       )}
       {v.error && <div className="text-xs text-danger">{v.error}</div>}
-    </>
-  );
-}
-
-function ImageViewCard({ item }: { item: Item }) {
-  return (
-    <div className="my-1.5 text-xs text-muted">
-      查看图片：<span className="mono text-ink-2">{imageViewPath(item)}</span>
     </div>
   );
 }
 
-function SimpleLine({ label, text }: { label: string; text: string }) {
+/**
+ * 只有一行说明的步骤（等待 / 图片查看 / hook 提示 / 评审 / 上下文压缩 / 图片生成）：
+ * 外壳照旧给步骤名 + 摘要 + 状态，点开看那一行正文。
+ */
+function SimpleStep({ item, dense, body }: { item: Item; dense: boolean; body: string }) {
   return (
-    <div className="my-1.5 text-xs text-muted">
-      {label}
-      {text && <span className="ml-2 text-ink-2">{text}</span>}
-    </div>
+    <StepShell
+      item={item}
+      dense={dense}
+      icon={stepIcon(stepKind(item))}
+      title={stepTitle(item)}
+      summary={stepSummary(item)}
+    >
+      {body ? (
+        <div className="whitespace-pre-wrap break-words rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink-2">
+          {body}
+        </div>
+      ) : undefined}
+    </StepShell>
   );
+}
+
+function toneClass(tone: StepStatus["tone"]): string {
+  switch (tone) {
+    case "run":
+      return "text-brand";
+    case "fail":
+      return "text-danger";
+    case "warn":
+      return "text-warn";
+    case "ok":
+      return "text-ok";
+    default:
+      return "text-muted";
+  }
 }
