@@ -10,7 +10,7 @@ import { SettingsDrawer, type SettingsTabKey } from "./components/settings/Setti
 import { DirSettingsPage } from "./components/settings/DirSettingsPage";
 import { HooksPage, McpPage, SkillsPage } from "./components/settings/FeaturePages";
 import { ModelsPage } from "./components/settings/ModelsPage";
-import { BrandMark, IconFolder, IconSparkles, IconTerminal } from "./components/common/Icons";
+import { BrandMark } from "./components/common/Icons";
 import { apiGet } from "./lib/api";
 import { useSidebarCollapsed, setSidebarCollapsed } from "./lib/sidebarCollapsed";
 
@@ -212,26 +212,8 @@ function ChatView() {
   );
 }
 
-// 新对话页（对齐 ccweb / dsh）：整页垂直居中，品牌 + 标题 + 建议卡片 + 居中的输入框。
+// 新对话页（对齐 ccweb / dsh）：整页垂直居中，品牌 + 标题 + 居中的输入框。
 function NewChatView() {
-  const sendMessage = useAppStore((s) => s.sendMessage);
-  const cards = [
-    {
-      title: "审查当前仓库",
-      prompt: "帮我检查一下当前 git 状态，并总结最近的改动。",
-      icon: <IconTerminal size={15} />,
-    },
-    {
-      title: "解释代码结构",
-      prompt: "请介绍一下这个仓库的目录结构和主要模块。",
-      icon: <IconFolder size={15} />,
-    },
-    {
-      title: "规划一个改动",
-      prompt: "请先只读代码，给我一份实现新功能的详细计划。",
-      icon: <IconSparkles size={15} />,
-    },
-  ];
   return (
     <div className="thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-6 pt-6 md:px-6">
       <div className="mx-auto my-auto w-full max-w-3xl">
@@ -244,21 +226,6 @@ function NewChatView() {
             {/* 与左侧图标等宽的空位：让标题本身落在中轴上（对齐 ccweb 的做法） */}
             <span aria-hidden="true" className="w-[34px] shrink-0" />
           </div>
-        </div>
-
-        <div className="mb-4 grid w-full gap-3 sm:grid-cols-3">
-          {cards.map((c) => (
-            <button
-              key={c.title}
-              type="button"
-              onClick={() => void sendMessage(c.prompt)}
-              className="rounded-card border border-line bg-panel/60 p-3.5 text-left transition hover:border-brand/40 hover:bg-panel"
-            >
-              <div className="mb-1.5 flex items-center gap-1.5 text-brand">{c.icon}</div>
-              <div className="text-[13px] font-medium text-ink">{c.title}</div>
-              <div className="mt-1 text-[11.5px] leading-relaxed text-muted">{c.prompt}</div>
-            </button>
-          ))}
         </div>
 
         <Composer centered />
