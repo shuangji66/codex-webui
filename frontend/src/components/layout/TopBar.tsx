@@ -1,8 +1,10 @@
 import { useAppStore } from "../../store/useAppStore";
 import { IconClose, IconPanel } from "../common/Icons";
-import { presetLabel } from "../../lib/permissionPresets";
 
-// TopBar 对齐 ccweb：56px 高、bg-canvas（与主区同色，只画底边线）、左侧标题 + 模式胶囊、右侧图标按钮。
+// TopBar 对齐 ccweb：56px 高、bg-canvas（与主区同色，只画底边线）、左侧标题、右侧图标按钮。
+//
+// 权限档位不再在标题旁重复显示：输入框工具条里已经有权限菜单（图标 + 名字），
+// 页头再挂一颗同名的胶囊只是同一件事写两遍（对齐 ccweb：页头没有权限胶囊）。
 //
 // 侧栏的收起/展开开关只在左侧栏自己的品牌行里（对齐 ccweb）：桌面收起后侧栏变成
 // 64px 图标栏，点品牌 Mark 展开；页头再摆一颗同一个图标只会让人分不清。移动端
@@ -14,14 +16,12 @@ import { presetLabel } from "../../lib/permissionPresets";
 export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => void }) {
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
-  const byThread = useAppStore((s) => s.byThread);
   const rightOpen = useAppStore((s) => s.rightOpen);
   const toggleRight = useAppStore((s) => s.toggleRight);
   const view = useAppStore((s) => s.view);
   const setView = useAppStore((s) => s.setView);
 
   const conv = conversations.find((c) => c.id === activeId) || null;
-  const snap = conv?.threadId ? byThread[conv.threadId]?.snapshot : null;
   const feature = view !== "chat";
 
   const title =
@@ -45,18 +45,6 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
         </button>
 
         <h1 className="truncate text-[14px] font-medium text-ink">{title}</h1>
-
-        {view === "chat" && conv && (
-          <div className="hidden items-center gap-1.5 md:flex">
-            <span className="rounded-full bg-panel px-2 py-0.5 text-[10.5px] text-muted">
-              {presetLabel({
-                sandbox: snap?.meta.sandbox || conv.sandbox,
-                approvalPolicy: snap?.meta.approvalPolicy || conv.approvalPolicy,
-                approvalsReviewer: snap?.meta.approvalsReviewer || conv.approvalsReviewer,
-              })}
-            </span>
-          </div>
-        )}
       </div>
 
       <div className="flex items-center gap-1">

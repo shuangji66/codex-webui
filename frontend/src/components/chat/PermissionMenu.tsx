@@ -26,11 +26,14 @@ export function PermissionMenu({
   approval,
   reviewer,
   onPick,
+  labelClassName = "",
 }: {
   sandbox: string;
   approval: string;
   reviewer?: string;
   onPick: (key: PermissionPresetKey) => void;
+  /** 档位名字的额外类：调用方按容器宽度折叠它（窄时只留图标，对齐 ccweb）。 */
+  labelClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
@@ -107,7 +110,7 @@ export function PermissionMenu({
         }`}
       >
         {presetIcon(current?.key)}
-        <span className="max-w-[9rem] truncate">{label}</span>
+        <span className={`max-w-[9rem] truncate ${labelClassName}`}>{label}</span>
         <IconChevronDown
           size={11}
           className={`shrink-0 opacity-60 transition-transform ${open ? "rotate-180" : ""}`}
