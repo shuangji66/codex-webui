@@ -193,7 +193,9 @@ func (t *Thread) Snapshot() Snapshot {
 	turns := make([]Turn, 0, len(t.turns))
 	for _, tv := range t.turns {
 		cp := *tv
-		cp.Items = append([]Item(nil), tv.Items...)
+		// 必须用 make 而不是 append([]Item(nil), ...)：空切片会被 append 成 nil，
+		// 序列化出来是 `"items":null`，前端 TurnView 对 null 调 .filter() 直接白屏。
+		cp.Items = append(make([]Item, 0, len(tv.Items)), tv.Items...)
 		turns = append(turns, cp)
 	}
 	pend := make([]PendingApproval, 0, len(t.pending))

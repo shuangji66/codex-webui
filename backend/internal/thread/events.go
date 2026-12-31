@@ -620,7 +620,7 @@ func (t *Thread) findOrCreateTurnLocked(turnID string) *Turn {
 			return tv
 		}
 	}
-	tv := &Turn{ID: turnID}
+	tv := &Turn{ID: turnID, Items: []Item{}}
 	t.turns = append(t.turns, tv)
 	return tv
 }

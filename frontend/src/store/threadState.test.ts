@@ -92,4 +92,12 @@ describe("threadState", () => {
     expect(s.snapshot!.status).toBe("active");
     expect(s.snapshot!.activeFlags).toContain("waitingOnApproval");
   });
+
+  it("快照里 items 为 null（Go nil 切片）时归一成空数组，不炸 TurnView", () => {
+    const raw = '{"meta":{"id":"t1"},"status":"active","turns":[{"id":"turn1","status":"inProgress","items":null}]}';
+    const s = applySnapshot(JSON.parse(raw));
+    expect(s.snapshot!.turns[0].items).toEqual([]);
+    // TurnView 的第一句就是对 items 调 filter
+    expect(() => s.snapshot!.turns[0].items.filter((i) => i.type === "userMessage")).not.toThrow();
+  });
 });

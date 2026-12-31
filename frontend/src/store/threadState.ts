@@ -11,9 +11,13 @@ export function initialThreadState(): ThreadState {
 }
 
 export function applySnapshot(snap: Snapshot): ThreadState {
+  const cloned = structuredClone(snap);
+  // Go 的 nil 切片会序列化成 `null`（`"items":null`）：归一成数组，
+  // 否则 TurnView 的 `turn.items.filter(...)` 会直接抛 TypeError 白屏。
+  cloned.turns = (cloned.turns ?? []).map((t) => ({ ...t, items: t.items ?? [] }));
   return {
-    snapshot: structuredClone(snap),
-    pending: [...(snap.pending ?? [])],
+    snapshot: cloned,
+    pending: [...(cloned.pending ?? [])],
   };
 }
 

@@ -2,6 +2,7 @@ package thread
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -219,6 +220,31 @@ func TestTurnCompletedClearsStreamsAndStatus(t *testing.T) {
 	}
 	if snap.Turns[0].DurationMs != 1500 {
 		t.Fatalf("durationMs 不对: %d", snap.Turns[0].DurationMs)
+	}
+}
+
+// 快照里的空 turn 必须序列化成 `"items":[]` 而不是 `null`：
+// 前端 TurnView 直接对 turn.items 调 filter()，收到 null 会整页白屏（真实线上事故）。
+func TestSnapshotEmptyTurnItemsIsArray(t *testing.T) {
+	th := New("t1", &fakeSender{}, &fakeEmitter{})
+	th.HandleNotification("turn/started", json.RawMessage(`{
+		"threadId":"t1","turn":{"id":"turn1","status":"inProgress","items":[]}
+	}`))
+	th.HandleNotification("turn/started", json.RawMessage(`{
+		"threadId":"t1","turn":{"id":"turn2","status":"inProgress"}
+	}`))
+
+	b, err := json.Marshal(th.Snapshot())
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	if strings.Contains(string(b), `"items":null`) {
+		t.Fatalf("快照里出现 null items: %s", b)
+	}
+	for _, turn := range th.Snapshot().Turns {
+		if turn.Items == nil {
+			t.Fatalf("turn %s 的 Items 是 nil（应序列化成空数组）", turn.ID)
+		}
 	}
 }
 
