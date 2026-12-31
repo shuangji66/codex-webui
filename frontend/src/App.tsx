@@ -121,9 +121,12 @@ export function App() {
             )}
             {view === "dirs" && <DirSettingsPage />}
           </div>
-          <RightSidebarDesktop />
         </div>
       </main>
+
+      {/* 右侧栏是整高的常驻停靠区（与 ccweb 一致）：放在 main 外面，从窗口顶端到
+          底端，不被 TopBar 压住、也不随 TopBar 缩窄。 */}
+      <RightSidebarDesktop />
 
       <SettingsDrawer
         open={settingsOpen}
