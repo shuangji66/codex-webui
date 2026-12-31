@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"codexwebui/backend/internal/codexenv"
+	"codexwebui/backend/internal/netproxy"
 	"codexwebui/backend/internal/settings"
 )
 
@@ -310,7 +311,10 @@ func fetchProviderModels(ctx context.Context, baseURL, apiKey string) ([]fetched
 	if !strings.HasSuffix(base, "/v1") {
 		candidates = append(candidates, base+"/v1/models")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	// 面板自己的请求也走「设置 → 加速」的代理（逐次现读，改了立刻生效）。
+	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+		Proxy: netproxy.DynamicFunc(proxySource),
+	}}
 	var lastErr error
 	for _, endpoint := range candidates {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

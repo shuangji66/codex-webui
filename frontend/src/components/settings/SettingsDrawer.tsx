@@ -27,6 +27,7 @@ import {
 } from "../common/Section";
 import { Button } from "../common/Button";
 import { Switch } from "../common/Switch";
+import { AcceleratePage } from "./AcceleratePage";
 import { DirsPane } from "./DirSettingsPage";
 import { DeployPage } from "./DeployPage";
 import {
@@ -35,6 +36,7 @@ import {
   IconCheck,
   IconClose,
   IconFolder,
+  IconGauge,
   IconInfo,
   IconLock,
   IconSettings,
@@ -48,12 +50,13 @@ import { SANDBOX_MODES, APPROVAL_POLICIES } from "../../transport/types";
 //   - 顶部标题栏（「设置」+ 关闭按钮）；左列 136px 竖导航，右列滚动内容区；
 //   - 打开过的页签保留挂载（hidden），滚动位置与表单状态不丢。
 
-export type SettingsTabKey = "general" | "cli" | "dirs" | "deploy" | "access" | "about";
+export type SettingsTabKey = "general" | "cli" | "dirs" | "accelerate" | "deploy" | "access" | "about";
 
 const NAV_ITEMS: Array<{ key: SettingsTabKey; label: string; icon: ReactNode }> = [
   { key: "general", label: "通用", icon: <IconSettings size={16} /> },
   { key: "cli", label: "CLI", icon: <IconTerminal size={16} /> },
   { key: "dirs", label: "目录", icon: <IconFolder size={16} /> },
+  { key: "accelerate", label: "加速", icon: <IconGauge size={16} /> },
   { key: "deploy", label: "部署", icon: <IconSliders size={16} /> },
   { key: "access", label: "访问", icon: <IconLock size={16} /> },
   { key: "about", label: "关于", icon: <IconInfo size={16} /> },
@@ -140,6 +143,9 @@ export function SettingsDrawer({
             </Pane>
             <Pane active={tab === "dirs"} mount={tab === "dirs" || visited.has("dirs")}>
               <DirsPane />
+            </Pane>
+            <Pane active={tab === "accelerate"} mount={tab === "accelerate" || visited.has("accelerate")}>
+              <AcceleratePage />
             </Pane>
             <Pane active={tab === "deploy"} mount={tab === "deploy" || visited.has("deploy")}>
               <DeployPage />

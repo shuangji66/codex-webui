@@ -52,13 +52,14 @@ func TestChildEnvSetsCodexHomeAndPrependsPath(t *testing.T) {
 }
 
 // 回归：ChildEnv 曾把父进程环境整个丢掉（只剩 CODEX_HOME / PATH / HOME 三项），
-// 导致 codex 子进程拿不到 HTTPS_PROXY（设备码登录 403）与 CODEX_API_KEY 等变量。
+// 导致 codex 子进程拿不到 CODEX_API_KEY / LANG 等变量。
+// 注意代理变量**不继承**：它由「设置 → 加速」统一决定（见 TestChildEnvStripsInheritedProxy）。
 func TestChildEnvKeepsParentEnv(t *testing.T) {
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("LANG", "zh_CN.UTF-8")
 	t.Setenv("CODEX_API_KEY", "keep-me")
 	env := ChildEnv("/writable/codex-home", "/opt/codex/0.180.0/bin/codex")
 	joined := strings.Join(env, "\n")
-	for _, want := range []string{"HTTPS_PROXY=http://127.0.0.1:7890", "CODEX_API_KEY=keep-me"} {
+	for _, want := range []string{"LANG=zh_CN.UTF-8", "CODEX_API_KEY=keep-me"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("父进程环境变量 %s 丢了: %s", want, joined)
 		}
@@ -74,5 +75,42 @@ func TestChildEnvKeepsParentEnv(t *testing.T) {
 		if n > 1 {
 			t.Fatalf("%s 出现了 %d 次: %s", key, n, joined)
 		}
+	}
+}
+
+func TestWithProxyInjectsAndStrips(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "HTTPS_PROXY=http://inherited:3128", "NODE_USE_ENV_PROXY=1"}
+	out := WithProxy(base, "http://127.0.0.1:7890", "https://registry.npmmirror.com")
+	joined := strings.Join(out, "\n")
+	if strings.Contains(joined, "http://inherited:3128") {
+		t.Fatalf("继承的代理应被剔除: %s", joined)
+	}
+	for _, want := range []string{
+		"HTTPS_PROXY=http://127.0.0.1:7890",
+		"https_proxy=http://127.0.0.1:7890",
+		"NO_PROXY=localhost,127.0.0.1,::1",
+		"NODE_USE_ENV_PROXY=1",
+		"npm_config_registry=https://registry.npmmirror.com",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("缺 %s: %s", want, joined)
+		}
+	}
+	// 空代理 = 直连：一个代理变量都不写。
+	out = WithProxy(base, "", "")
+	joined = strings.Join(out, "\n")
+	if strings.Contains(joined, "HTTPS_PROXY=") || strings.Contains(joined, "NODE_USE_ENV_PROXY=") {
+		t.Fatalf("直连时不该注入代理变量: %s", joined)
+	}
+	if strings.Contains(joined, "npm_config_registry=") {
+		t.Fatalf("不注入镜像时不该写 npm_config_registry: %s", joined)
+	}
+}
+
+func TestChildEnvStripsInheritedProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://inherited:3128")
+	env := ChildEnv("/writable/codex-home", "/opt/codex/bin/codex")
+	if strings.Contains(strings.Join(env, "\n"), "http://inherited:3128") {
+		t.Fatalf("ChildEnv 不该继承宿主机代理: %v", env)
 	}
 }

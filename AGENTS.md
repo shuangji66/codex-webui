@@ -88,8 +88,10 @@ frontend/
    所有拉起 codex 子进程的地方（`main.go` 的 manager EnvProvider、`codex_api.go` 的 login）必须走
    `codexenv.ResolveHome` + `codexenv.ChildEnv` 保证 CODEX_HOME 真实可写。
    **`ChildEnv` 必须保留父进程的其余环境**：曾经写成「只输出 CODEX_HOME / PATH / HOME 三项」，
-   结果 codex 子进程没有 `HTTPS_PROXY`（设备码登录 auth.openai.com 直接 403）、也没有 `CODEX_API_KEY`
-   与 `LANG`——`/proc/<codex pid>/environ` 里只有 3 项。改它时用 `TestChildEnvKeepsParentEnv` 兜底。
+   结果 codex 子进程没有 `CODEX_API_KEY` 与 `LANG`——`/proc/<codex pid>/environ` 里只有 3 项。
+   改它时用 `TestChildEnvKeepsParentEnv` 兜底。
+   **但代理变量是例外**：`ChildEnv` 会 `netproxy.StripEnv` 剔掉继承来的 `HTTPS_PROXY` 等
+   （代理一律由「设置 → 加速」决定，空 = 直连），需要代理时由装配层用 `codexenv.WithProxy` 追加。
 10. **`Not logged in` 误判**：判断登录状态不能 `Contains("logged in")`（会把 `Not logged in` 判成真），
     必须先排除 `not logged in`；`cleanCodexOutput` 顺带过滤 stderr 的 PATH aliases WARNING 行。
 11. **Restart 必须「先起新再关旧」**：直接杀掉旧进程再拉起新二进制，一旦新版本起不来服务就永久离线。
@@ -159,6 +161,17 @@ frontend/
     （`skills/list` 拍平）；`mention` 的 `path` 是文件路径，正文里 `@` 只是文本，不构成引用。
 20. **会话页没有工作区选择器**：cwd 在 thread 建好后绑定，改它没有意义（后端 `/settings` 虽还
     接受 `cwd`，但 UI 不再暴露）。工作区胶囊只在草稿页；Plan 在输入框工具条里（逐轮可切）。
+21. **「设置 → 加速」的代理只收 http/https，不支持 SOCKS5**（0.180.0 实测）：
+    - 模型请求那条链路（rama 客户端）认 `socks5://` / `socks5h://`（纯 SOCKS5 中转实测能连上
+      `api.openai.com` 拿到 401）；
+    - 但**账号登录（设备码）那条链路不认**：给它纯 SOCKS5 端口，codex 会对着 SOCKS 服务器发
+      `CONNECT auth.openai.com:443 HTTP/1.1`，直接 `error sending request`（换 Clash 混合端口正常）。
+      设备码是服务器上唯一可行的 ChatGPT 登录路径 → 入口就挡掉 SOCKS（`settings.NormalizeProxyURL`）。
+    - 代理与 npm 镜像都是**进程启动参数**（`codexenv.WithProxy` 注入 `HTTPS_PROXY` 等 + `npm_config_registry`），
+      改完必须重启 app-server：`POST /api/settings/proxy` 落盘后立刻 `Manager.Restart()`，失败回滚设置、
+      旧进程继续服务。面板自己的请求（`netproxy.DynamicFunc`）与 git 子进程（`gitctl.proxySource`）
+      逐次现读设置，不必重启。
+    - 代理空 = 直连：`ChildEnv` 会 `netproxy.StripEnv` 剔掉继承来的代理变量，不能悄悄继承宿主机代理。
 
 ## 4. 飞牛与双通道约定
 

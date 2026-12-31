@@ -27,6 +27,7 @@ import (
 	"codexwebui/backend/internal/codexenv"
 	"codexwebui/backend/internal/conversation"
 	"codexwebui/backend/internal/gateway"
+	"codexwebui/backend/internal/gitctl"
 	"codexwebui/backend/internal/history"
 	"codexwebui/backend/internal/hub"
 	"codexwebui/backend/internal/manager"
@@ -119,10 +120,19 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 		log.Printf("读取登录会话表失败（已登录设备需要重新登录）: %v", err)
 	}
 
+	// 「设置 → 加速」的代理：子进程环境（codex app-server、git）、面板自己的 HTTP
+	// 请求（拉模型列表、下载 codex）共用同一份，逐次现读设置。
+	// 注意：代理是**进程启动参数**，改完要重启 app-server 才生效（设置页保存时会重启）。
+	proxyNow := func() string { return st.Get().ProxyURL }
+	codexbin.SetProxySource(proxyNow)
+	gitctl.SetProxySource(proxyNow)
+	gateway.SetProxySource(proxyNow)
+
 	h := hub.New()
 	resolveEnv := func() []string {
+		cur := st.Get()
 		b := resolveBin()
-		home := resolveDataCodexHome(st.Get().CodexHome, dataDir)
+		home := resolveDataCodexHome(cur.CodexHome, dataDir)
 		env := codexenv.ChildEnv(home, b)
 		// 飞牛部署下把子进程 HOME 也指到数据根目录：缓存、~/.config 等全部落在 ${TRIM_PKGVAR} 里。
 		if pv := strings.TrimSpace(os.Getenv("TRIM_PKGVAR")); pv != "" {
@@ -134,7 +144,8 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 			}
 			env = append(out, "HOME="+dataDir)
 		}
-		return env
+		// 代理与 npm 镜像源（也是进程启动参数，见 codexenv.WithProxy）。
+		return codexenv.WithProxy(env, cur.ProxyURL, cur.NpmMirrorValue())
 	}
 	mgr := manager.New(manager.Options{
 		Binary:          bin,

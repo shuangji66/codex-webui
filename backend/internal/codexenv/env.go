@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"codexwebui/backend/internal/netproxy"
 )
 
 // ResolveHome 返回可用的 CODEX_HOME。
@@ -65,13 +67,16 @@ func ensureWritableDir(dir string) error {
 }
 
 // ChildEnv 构造传给 codex 子进程的环境变量：
-//   - **保留父进程的其余环境**（代理 HTTP(S)_PROXY、LANG、CODEX_API_KEY 等）；
+//   - **保留父进程的其余环境**（LANG、CODEX_API_KEY 等；代理除外，见最后一条）；
 //   - 设置 CODEX_HOME 为可写目录；
 //   - 把 codexBinDir（托管 codex 所在的 bin 目录）放到 PATH 最前（让它自己调 rg / 子命令时能找到）；
-//   - HOME 指向不存在的目录时改指到 codexHome 的父目录（避免 codex 内部读 ~/.config 失败）。
+//   - HOME 指向不存在的目录时改指到 codexHome 的父目录（避免 codex 内部读 ~/.config 失败）；
+//   - **剔除继承来的代理变量**（`HTTPS_PROXY` 之类）：代理一律由「设置 → 加速」决定，
+//     空 = 直连，不能悄悄继承宿主机代理；需要代理时调用方用 WithProxy 追加。
 //
 // 注意：这里曾经只输出 CODEX_HOME / PATH / HOME 三项、把父进程环境整个丢掉——
-// 结果是 codex 子进程没有 HTTPS_PROXY，设备码登录（auth.openai.com）直接 403。
+// 结果是 codex 子进程没有 LANG / CODEX_API_KEY 等变量（设备码登录也踩过 403）。
+// 现在保留父进程环境，只覆盖那三项并剔掉代理（见上）。
 func ChildEnv(codexHome, codexBin string) []string {
 	// 三项覆盖值单独追加，先剔除父进程里的同名项，避免重复。
 	out := filterEnv(os.Environ(), "CODEX_HOME", "PATH", "HOME")
@@ -86,6 +91,32 @@ func ChildEnv(codexHome, codexBin string) []string {
 		out = append(out, "HOME="+home)
 	} else {
 		out = append(out, "HOME="+filepath.Dir(codexHome))
+	}
+	return netproxy.StripEnv(out)
+}
+
+// WithProxy 把代理（与 npm 镜像源）环境变量追加到子进程环境。
+//
+// 代理与 npm 镜像都是**进程启动参数**：改设置后要重启子进程才生效
+// （codex app-server 重启、git 每次现起不受影响）。
+// proxy 为空表示直连（一个变量都不写）；mirror 为空表示不注入（跟随 npm 自己的配置）。
+//
+// 大小写两套都写：codex 实测大小写都读，而它 shell 工具里跑的 git / curl / npm
+// 读的变量名不完全一致。
+func WithProxy(env []string, proxy, mirror string) []string {
+	out := netproxy.StripEnv(env)
+	out = append(out, netproxy.Env(proxy)...)
+	if strings.TrimSpace(proxy) != "" {
+		// Node 内置 fetch 默认不读 *_PROXY，要显式打开（codex 的 shell 工具里跑
+		// node 脚本时同样受益）。
+		out = append(out, "NODE_USE_ENV_PROXY=1")
+	}
+	// npm 镜像源：注入 `npm_config_registry`（npm 认的环境变量名，大小写不敏感，
+	// pnpm 与老版 yarn 也读它）。空串一个变量都不写：那是用户显式选了「跟随 npm
+	// 自己的配置」，这时不该把继承来的同名变量也剔掉——宿主机上配的私有 registry
+	// 正是他要的那一个。
+	if m := strings.TrimSpace(mirror); m != "" {
+		out = append(out, "npm_config_registry="+m, "NPM_CONFIG_REGISTRY="+m)
 	}
 	return out
 }
