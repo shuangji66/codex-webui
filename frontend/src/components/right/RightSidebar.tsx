@@ -681,7 +681,7 @@ export function RightSidebar() {
       />
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col border-l border-line bg-panel">
         {/* 标签条 */}
-        <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line pl-1.5 pr-1">
+        <div className="flex h-14 shrink-0 items-center gap-1 border-b border-line pl-1.5 pr-1">
           <div
             ref={tabStripRef}
             className="relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto thin-scroll"
