@@ -503,3 +503,44 @@ func TestServerRequestResolvedNumericID(t *testing.T) {
 		t.Fatal("serverRequest/resolved（数字 id）后应清空")
 	}
 }
+
+func TestSeedTurnsKeepsItemTimestamps(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+	// thread/turns/list（itemsView=full）把生命周期时间放在 item 本体上（0.180.0 实测）。
+	th.SeedTurns([]json.RawMessage{json.RawMessage(`{
+		"id":"turn1","status":"completed","startedAt":1798721097,"completedAt":1798721097,"durationMs":182,
+		"items":[
+			{"id":"u1","type":"userMessage","content":[{"type":"text","text":"问"}],"startedAtMs":1798721097748,"completedAtMs":1798721097748},
+			{"id":"a1","type":"agentMessage","text":"答","startedAtMs":1798721097811,"completedAtMs":1798721097811}
+		]
+	}`)})
+	snap := th.Snapshot()
+	if len(snap.Turns) != 1 {
+		t.Fatalf("应有 1 个 turn，实际 %d", len(snap.Turns))
+	}
+	items := snap.Turns[0].Items
+	if len(items) != 2 {
+		t.Fatalf("应有 2 个 item，实际 %d", len(items))
+	}
+	if items[0].StartedAtMs != 1798721097748 || items[0].CompletedAtMs != 1798721097748 {
+		t.Fatalf("userMessage 时间戳丢了: %+v", items[0])
+	}
+	if items[1].StartedAtMs != 1798721097811 || items[1].CompletedAtMs != 1798721097811 {
+		t.Fatalf("agentMessage 时间戳丢了: %+v", items[1])
+	}
+}
+
+func TestItemStartedOuterTimestampWins(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+	// 通知外层带 startedAtMs 时以它为准（本体上可能有旧值）。
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":1000,
+		"item":{"id":"i1","type":"agentMessage","text":"","startedAtMs":5}
+	}`))
+	it := th.Snapshot().Turns[0].Items[0]
+	if it.StartedAtMs != 1000 {
+		t.Fatalf("应以通知外层 startedAtMs 为准，实际 %d", it.StartedAtMs)
+	}
+}

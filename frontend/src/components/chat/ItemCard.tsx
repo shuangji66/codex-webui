@@ -38,6 +38,7 @@ import { StepShell } from "./StepShell";
 import { stepIcon } from "./StepIcon";
 import { useAppStore } from "../../store/useAppStore";
 import { formatElapsed } from "../../lib/backgroundTerminals";
+import { clockTime } from "../../lib/time";
 
 export function ItemCard({
   item,
@@ -126,6 +127,9 @@ function reasoningFullText(item: Item): string {
 function UserMessageCard({ item }: { item: Item }) {
   const text = userMessageText(item);
   const images = userLocalImages(item);
+  // 时间：userMessage 的完成时刻（codex 给的是同一时刻的 startedAtMs / completedAtMs；
+  // 历史回放里的 item 本体也带这两个字段，见后端 ParseItem）。
+  const at = clockTime(item.completedAtMs ?? item.startedAtMs ?? 0);
   return (
     <div className="flex flex-col items-end my-2">
       <div className="max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[14px] text-ink whitespace-pre-wrap break-words">
@@ -136,9 +140,10 @@ function UserMessageCard({ item }: { item: Item }) {
           </div>
         ))}
       </div>
-      {text.trim() !== "" && (
-        <div className="flex items-center gap-1 pr-1 mt-0.5">
-          <CopyButton text={text} label="复制消息" />
+      {(text.trim() !== "" || at) && (
+        <div className="flex items-center gap-1 pr-1 mt-0.5 text-[11px] text-faint">
+          {at && <span className="whitespace-nowrap tabular-nums">{at}</span>}
+          {text.trim() !== "" && <CopyButton text={text} label="复制消息" />}
         </div>
       )}
     </div>
@@ -148,11 +153,15 @@ function UserMessageCard({ item }: { item: Item }) {
 function AgentMessageCard({ item, copyText }: { item: Item; copyText?: string }) {
   const text = agentMessageText(item);
   if (!text.trim()) return null;
-  const actions = copyText && copyText.trim() !== "" && (
-    <div className="flex items-center gap-1 mt-1">
-      <CopyButton text={copyText} label="复制回复" />
+  // 时间只挂在最终回答上（`copyText` 传了才说明它是本轮最终回答）：过渡正文不挂，
+  // 与复制入口同一口径。时刻取完成时间（没有就退回开始时间）。
+  const at = copyText ? clockTime(item.completedAtMs ?? item.startedAtMs ?? 0) : "";
+  const actions = (copyText && copyText.trim() !== "") || at ? (
+    <div className="flex items-center gap-1 mt-1 text-[11px] text-faint">
+      {at && <span className="whitespace-nowrap tabular-nums">{at}</span>}
+      {copyText && copyText.trim() !== "" && <CopyButton text={copyText} label="复制回复" />}
     </div>
-  );
+  ) : undefined;
   // Plan 模式产物：<proposed_plan> 块单独渲染。
   const planMatch = text.match(/<proposed_plan>([\s\S]*?)<\/proposed_plan>/);
   if (planMatch) {

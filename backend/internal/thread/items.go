@@ -44,15 +44,31 @@ const (
 )
 
 // ParseItem 解析一条原始 item JSON。
+//
+// 生命周期时间戳有两个来源（0.180.0 实测）：
+//   - `item/started` / `item/completed` 通知把它们放在**外层**（`startedAtMs` /
+//     `completedAtMs`），由 `onItemStarted` / `onItemCompleted` 再填进 Item；
+//   - `thread/turns/list`（历史回放，`itemsView: "full"`）与 `thread/read` 把它们放在
+//     **item 本体上**（`ThreadItem` 的公共属性 `startedAtMs` / `completedAtMs`）。
+// 以前这里只取 id/type，历史里回来的时间戳就丢了——用户消息与最终回答的时间都显示不出来。
+// 通知外层值优先（调用方拿到后还会覆盖），这里先把本体里的读出来。
 func ParseItem(raw json.RawMessage) (Item, error) {
 	var head struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
+		ID            string `json:"id"`
+		Type          string `json:"type"`
+		StartedAtMs   int64  `json:"startedAtMs"`
+		CompletedAtMs int64  `json:"completedAtMs"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
 		return Item{}, err
 	}
-	return Item{ID: head.ID, Type: head.Type, Raw: append(json.RawMessage(nil), raw...)}, nil
+	return Item{
+		ID:            head.ID,
+		Type:          head.Type,
+		StartedAtMs:   head.StartedAtMs,
+		CompletedAtMs: head.CompletedAtMs,
+		Raw:           append(json.RawMessage(nil), raw...),
+	}, nil
 }
 
 // ---- 若干 item 的只读视图（给历史摘要 / 标题用，避免前端拿到整份 raw 再解析） ----

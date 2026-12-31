@@ -372,7 +372,10 @@ func (t *Thread) onItemStarted(params json.RawMessage) {
 	if err != nil {
 		return
 	}
-	it.StartedAtMs = p.StartedAtMs
+	// 通知外层时间戳优先（item 本体上可能也带一份，ParseItem 已读出来）。
+	if p.StartedAtMs != 0 {
+		it.StartedAtMs = p.StartedAtMs
+	}
 
 	t.mu.Lock()
 	t.addItemLocked(p.TurnID, it)
@@ -395,7 +398,9 @@ func (t *Thread) onItemCompleted(params json.RawMessage) {
 	if err != nil {
 		return
 	}
-	it.CompletedAtMs = p.CompletedAtMs
+	if p.CompletedAtMs != 0 {
+		it.CompletedAtMs = p.CompletedAtMs
+	}
 
 	t.mu.Lock()
 	t.replaceItemLocked(p.TurnID, it)
