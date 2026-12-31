@@ -66,12 +66,10 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
           style: "normal",
         });
       }
-      if (keep("decline")) {
-        opts.push({ label: "拒绝", hint: "命令不执行，继续对话", result: { decision: "decline" }, style: "normal", deny: true });
-      }
-      if (keep("cancel")) {
-        opts.push({ label: "拒绝并中断", hint: "终止本轮", result: { decision: "cancel" }, style: "danger", deny: true });
-      }
+      // 拒绝一律回 `decline`（命令不执行、模型继续本轮）——不给「拒绝并中断」：
+      // `cancel` 会连本轮一起中断，用户只想拒掉这一条命令。codex 0.180.0 实测 `decline`
+      // 即使不在 params.availableDecisions 里也被接受（命令标 declined、turn 照常跑完）。
+      opts.push({ label: "拒绝", hint: "命令不执行，继续对话", result: { decision: "decline" }, style: "normal", deny: true });
       return opts;
     }
 
@@ -81,12 +79,8 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
       if (keep("acceptForSession")) {
         opts.push({ label: "本会话都允许", result: { decision: "acceptForSession" }, style: "normal", soft: true });
       }
-      if (keep("decline")) {
-        opts.push({ label: "拒绝", result: { decision: "decline" }, style: "normal", deny: true });
-      }
-      if (keep("cancel")) {
-        opts.push({ label: "拒绝并中断", result: { decision: "cancel" }, style: "danger", deny: true });
-      }
+      // 同上：拒绝回 `decline`（文件不写、模型继续），不给「拒绝并中断」。
+      opts.push({ label: "拒绝", result: { decision: "decline" }, style: "normal", deny: true });
       return opts;
     }
 

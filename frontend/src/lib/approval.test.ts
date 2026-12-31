@@ -15,28 +15,30 @@ describe("approvalOptions", () => {
         availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["touch", "/etc/zz"] } }, "cancel"],
       }),
     );
-    expect(opts.map((o) => o.label)).toEqual(["允许一次", "永久允许规则", "拒绝并中断"]);
-    // 没有 acceptForSession / decline 时不该出现那两个按钮
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "永久允许规则", "拒绝"]);
+    // 没有 acceptForSession 时不该出现那个按钮
     expect(opts.some((o) => o.label === "本会话都允许")).toBe(false);
-    expect(opts.some((o) => o.label === "拒绝")).toBe(false);
   });
 
-  it("没有 availableDecisions（老版本）时退回给全部按钮", () => {
+  it("没有 availableDecisions（老版本）时退回给全部按钮（仍不给「拒绝并中断」）", () => {
     const opts = approvalOptions(pa("item/commandExecution/requestApproval", { command: "ls" }));
-    expect(opts.map((o) => o.label)).toEqual(["允许一次", "本会话都允许", "拒绝", "拒绝并中断"]);
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "本会话都允许", "拒绝"]);
   });
 
-  it("availableDecisions 只给 decline / cancel 时只剩拒绝组", () => {
-    const opts = approvalOptions(
-      pa("item/fileChange/requestApproval", { availableDecisions: ["decline", "cancel"] }),
-    );
-    expect(opts.map((o) => o.label)).toEqual(["拒绝", "拒绝并中断"]);
+  it("拒绝一律回 decline（不中断本轮），不提供「拒绝并中断」", () => {
+    for (const method of ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]) {
+      const opts = approvalOptions(
+        pa(method, { availableDecisions: ["decline", "cancel"] }),
+      );
+      expect(opts.map((o) => o.label)).toEqual(["拒绝"]);
+      expect(opts[0].result).toEqual({ decision: "decline" });
+    }
   });
 
-  it("命令审批：允许组在前、拒绝组靠右（deny 标记），本会话一档标 soft", () => {
+  it("命令审批：允许组在前、拒绝靠右（deny 标记），本会话一档标 soft", () => {
     const opts = approvalOptions(pa("item/commandExecution/requestApproval"));
-    expect(opts.map((o) => o.label)).toEqual(["允许一次", "本会话都允许", "拒绝", "拒绝并中断"]);
-    expect(opts.filter((o) => o.deny).map((o) => o.label)).toEqual(["拒绝", "拒绝并中断"]);
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "本会话都允许", "拒绝"]);
+    expect(opts.filter((o) => o.deny).map((o) => o.label)).toEqual(["拒绝"]);
     expect(opts.find((o) => o.label === "本会话都允许")?.soft).toBe(true);
     expect(opts[0]).toMatchObject({ style: "primary", result: { decision: "accept" } });
   });

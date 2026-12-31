@@ -64,7 +64,9 @@ describe("ApprovalPanel", () => {
     expect(html).toContain("清理产物");
     expect(html).toContain("允许一次");
     expect(html).toContain("本会话都允许");
-    expect(html).toContain("拒绝并中断");
+    expect(html).toContain("拒绝");
+    // 拒绝不提供「拒绝并中断」：只想拒掉这条命令，不该把整轮打断
+    expect(html).not.toContain("拒绝并中断");
     // 浮层卡片不用大外扩阴影（圆角外会露方角），用 shadow-sm
     expect(html).toContain("shadow-sm");
     expect(html).not.toContain("shadow-soft");
