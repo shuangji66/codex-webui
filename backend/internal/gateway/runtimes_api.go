@@ -163,6 +163,7 @@ func (s *Server) handleBuiltinRuntimeAction(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.syncRuntimePath()
+	s.syncBuiltinMCP()
 	s.broadcastRuntimesChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -182,8 +183,17 @@ func (s *Server) handleBuiltinRuntimeRemove(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.syncRuntimePath()
+	s.syncBuiltinMCP()
 	s.broadcastRuntimesChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// syncBuiltinMCP 在运行时安装 / 删除之后同步内置 MCP 服务（Office 装好才注册、
+// 删掉就摘掉）。失败只记日志：注册状态同步不上不影响运行时本身的结论。
+func (s *Server) syncBuiltinMCP() {
+	if err := s.EnsureBuiltinMCP(); err != nil {
+		s.log.Printf("同步内置 MCP 服务失败: %v", err)
+	}
 }
 
 func writeBuiltinRegistryError(w http.ResponseWriter, err error) {

@@ -270,7 +270,30 @@ frontend/
     - **OAuth 授权后已加载的 thread 仍停在 `authenticationRequired`**（凭据是连接时读的），
       收尾时调 `config/mcpServer/reload` 让它按新凭据重连。
     - 回归测试：`gateway/mcp_api_test.go`、`frontend/src/lib/mcpForm.test.ts`。
-26. **子代理的审批必须由父 thread 接管**：子代理在 codex 里就是一个 thread（`parentThreadId`），
+26. **内置 MCP 服务（`codexwebui-browser` / `codexwebui-office`）**：对齐 ccweb 的 Ensure*MCP，
+    配置在 `gateway/mcp_builtin.go`，子命令在 `cmd/codexwebui/mcp{browser,office}.go`
+    （`main.go` 在 `flag.Parse` **之前**按 `os.Args[1]` 分流）。
+    - **同一份二进制当命令**（`selfExecutable()` + 子命令 `mcp-browser` / `mcp-office`）：
+      stdio 上换行分隔 JSON-RPC 2.0（`cmd/codexwebui/mcpserver.go` 公共骨架）。
+      **stdout 只能放协议帧**，日志一律走 stderr；`initialize` 必须带 `instructions`
+      （跨工具约定：什么时候用哪个工具、收尾要关浏览器、不要 pip install）；工具错误一律
+      作为 `isError` 结果返回（不是 JSON-RPC error）。
+    - **浏览器无条件注册、Office 装好才注册**（引擎或 Python 库在磁盘上才写配置，都没装
+      就摘掉——否则每次会话握手超时）。运行时安装/删除后由 `runtimes_api.go` 的
+      `syncBuiltinMCP()` 与 `main.go` 的 `officeMgr.SetReadyHook` 触发同步。
+    - **配置没变时不写**（避免每次启动都 reload + 广播）；**不动 `enabled`**（用户停用的
+      状态要保持）；`env` 里写 `CODEXWEBUI_DATA_DIR`（子命令是独立进程，要据此找到
+      `<dataDir>/runtime` 的 node / python / 字体）。
+    - **子命令要自己接运行时**：`mcp-browser` 要 `browserbin.Open + SetRuntimes(runtimebin)`；
+      `mcp-office` 要 `officebin.Open + SetRuntimes + SetFonts(officefonts) + Warmup()`
+      （ccweb 踩过的坑：只接主进程，独立子进程的 node 查找退回 PATH 必失败）。
+    - **内置服务不能编辑/删除**（`isBuiltinMCPServer`：POST/DELETE 409，列表带 `builtin`
+      标记、界面不给编辑/删除按钮）；想临时关掉用「停用」（写 `enabled=false`，Ensure 不动）。
+    - 路径围栏与 ccweb 同一条：`screenshotPath` / `resolveInput` 把模型给的路径收进
+      工作区（`os.Getwd()`——codex 用 thread 的 cwd 拉起 stdio MCP 子进程，实测 0.180.0），
+      符号链接按真实路径判。截图 / 转换的临时产物落 `officebin.ScratchDir()`（24h 回收）。
+    - 回归测试：`cmd/codexwebui/mcp_test.go`、`gateway/mcp_builtin_test.go`。
+27. **子代理的审批必须由父 thread 接管**：子代理在 codex 里就是一个 thread（`parentThreadId`），
     前端只订阅顶层会话，**子代理 thread 从不订阅**。它发来的审批请求带着**自己的** threadId，
     `manager.OnRequest` 若按 `m.threads[tid]` 找不到就回 `-32601` —— 审批被直接拒掉、codex 干等。
     - `manager.subagents`（子代理 threadId → 父 threadId）是这张归属表，`ensureThread` 给每个
@@ -282,7 +305,7 @@ frontend/
     - 子代理的 `serverRequest/resolved` 通知也要转给父 thread，否则那张审批卡一直留在界面上；
     - 回归测试：`thread/events_test.go`（`TestHandleChildRequestAdoptsSubagentApproval`）、
       `manager/manager_test.go`（`TestOnRequestRoutesSubagentApprovalToParent`）。
-27. **后台终端（unified exec 会话）走三个实验性方法**：`thread/backgroundTerminals/list|terminate|clean`
+28. **后台终端（unified exec 会话）走三个实验性方法**：`thread/backgroundTerminals/list|terminate|clean`
     （`gateway/background_terminals.go` → `/api/thread/{id}/background[/terminate|/clean]`）。
     - 必须 `capabilities.experimentalApi: true`（已开），否则报 `requires experimentalApi capability`；
     - 每条 `ThreadBackgroundTerminal` 都带 `processId`（`write_stdin` 的会话 id），所以「终止」

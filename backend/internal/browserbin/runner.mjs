@@ -29,9 +29,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, '_resolve.js'));
 
-const REF_ATTR = 'data-ccweb-ref';
+const REF_ATTR = 'data-codexwebui-ref';
 const DEFAULT_TIMEOUT = 30000;
-const IDLE_EXIT_MS = Number(process.env.CCWEB_BROWSER_IDLE_MS || 600000);
+const IDLE_EXIT_MS = Number(process.env.CODEXWEBUI_BROWSER_IDLE_MS || 600000);
 
 let pw = null;
 let browser = null;
@@ -381,7 +381,7 @@ const commands = {
   async screenshot(args) {
     const p = await currentPage();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const target = String((args && args.path) || path.join('.ccweb-browser', `shot-${stamp}.png`));
+    const target = String((args && args.path) || path.join('.codexwebui-browser', `shot-${stamp}.png`));
     const out = path.isAbsolute(target) ? target : path.resolve(process.cwd(), target);
     // 截图落点必须在工作区里（Go 侧也挡一次，这里是第二道）：这十个工具是预放行的，
     // path 又是模型给的，任意落点等于给它一个「覆盖工作区外任意可写文件」的口子。

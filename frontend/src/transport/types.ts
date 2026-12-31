@@ -268,6 +268,8 @@ export interface McpServer {
   toolTimeoutSec?: number;
   enabledTools?: string[];
   disabledTools?: string[];
+  /** 本应用自己维护的服务（codexwebui-browser / codexwebui-office）：只可探测与启停。 */
+  builtin?: boolean;
 }
 
 export interface McpOAuthInfo {

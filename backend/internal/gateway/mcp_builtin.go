@@ -1,0 +1,214 @@
+// 内置 MCP 服务：本应用自己维护的两条用户级服务（对齐 ccweb 的 Ensure*MCP）。
+//
+// 为什么要有它们：codex 的会话里没有「真浏览器」与「看/转/算 Office 文档」的
+// 工具，而本应用已经托管了 playwright 与 LibreOffice 引擎（internal/browserbin /
+// internal/officebin）——装上却没人用，设置页写着「已安装」，模型却用不上。
+// 两条服务都是**同一份二进制当命令**（`os.Executable()` + 子命令），stdio 上跑
+// MCP JSON-RPC（见 cmd/codexwebui/mcpbrowser.go / mcpoffice.go）。
+//
+// 与 ccweb 的差异：
+//   - 名字用 `codexwebui-` 前缀（避免和用户自己加的服务撞名）；
+//   - 没有 alwaysLoad（codex 无此概念）；
+//   - 浏览器**无条件注册**（运行时没装也能注册，工具会提示去设置里安装）；
+//     Office **装好才注册**（引擎 260MB，没装时连不上、每次会话都要握手超时）。
+//
+// 配置由 EnsureBuiltinMCP 在每次启动（以及运行时安装 / 删除之后）幂等写回：
+// 所以「删除」是一件自相矛盾的事——接口上删掉之后模型立刻看不到那些工具，
+// 下次启动又被原样写回来。界面不给删除按钮（`builtin` 标记），DELETE / POST
+// 也拒绝改它；想临时关掉用「停用」（写 `enabled = false`，Ensure 不会动它）。
+package gateway
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// 内置 MCP 服务的名字（config.toml 的 [mcp_servers.<name>]）。
+const (
+	// BrowserMCPServer 是内置浏览器（`codex-webui mcp-browser`）。
+	BrowserMCPServer = "codexwebui-browser"
+	// OfficeMCPServer 是内置 Office（`codex-webui mcp-office`）。
+	OfficeMCPServer = "codexwebui-office"
+)
+
+// builtinMCPServers 是本应用自己维护的用户级服务。
+//
+// 这个集合是「哪些名字算内置」的唯一来源：网关的 list/save/delete 与 Ensure
+// 都用它，避免两处各写一份漂移。
+var builtinMCPServers = map[string]bool{
+	BrowserMCPServer: true,
+	OfficeMCPServer:  true,
+}
+
+// isBuiltinMCPServer 报告某个名字是否由本应用自己维护。
+func isBuiltinMCPServer(name string) bool { return builtinMCPServers[name] }
+
+// markBuiltinMCP 给列表里的内置服务打标（界面据此只留探测与启停）。
+func markBuiltinMCP(list []mcpServerView) {
+	for i := range list {
+		if isBuiltinMCPServer(list[i].Name) {
+			list[i].Builtin = true
+		}
+	}
+}
+
+// selfExecutable 返回本进程的可执行文件路径（内置服务用它当 command）。
+//
+// 用 os.Executable() 而不是 os.Args[0]：后者可能是相对路径或 `codex-webui`
+// 这种要经 PATH 解析的名字，而 codex 拉子进程时不保证有同样的 PATH。
+func selfExecutable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		return real
+	}
+	return exe
+}
+
+// EnsureBuiltinMCP 把两条内置服务同步进 codex 的 config.toml（幂等）。
+//
+//   - 浏览器：无条件注册（运行时没装也能注册，工具会提示去设置里安装）；
+//   - Office：**装好才注册**——引擎（260MB）与 Python 库都在磁盘上才写配置；
+//     都没装时把残留的配置摘掉（否则每次会话启动都要连一个不存在的服务、
+//     握手超时）。
+//
+// 配置没变时**不写**（避免每次启动都触发一次 reload + 广播）；只改 command /
+// args / env 这三项，**不动 enabled**（用户停用的状态要保持）。
+func (s *Server) EnsureBuiltinMCP() error {
+	exe := selfExecutable()
+	if exe == "" {
+		return errors.New("无法确定本应用可执行文件路径")
+	}
+	if err := s.ensureOneBuiltinMCP(BrowserMCPServer, "mcp-browser", exe, true); err != nil {
+		return err
+	}
+	officeReady := s.officeMCPReady()
+	return s.ensureOneBuiltinMCP(OfficeMCPServer, "mcp-office", exe, officeReady)
+}
+
+// officeMCPReady 报告 Office 服务该不该注册。
+//
+// 判定看「有没有东西可用」而不是「引擎在不在」：只装了 Python 库时 office_env
+// 仍然有价值（它能告诉模型去装引擎，也能告诉它生成能不能做）。什么都没装时
+// 才摘掉配置：那时的握手只会换来一句「全都没有」。
+func (s *Server) officeMCPReady() bool {
+	installed := s.deps.Office != nil && s.deps.Office.Installed()
+	venv := s.deps.Runtimes != nil && s.deps.Runtimes.VenvInstalled()
+	return installed || venv
+}
+
+// ensureOneBuiltinMCP 同步一条内置服务的配置。
+//
+// want 为 false 时把残留配置摘掉（只删它自己的键，不碰别的）。
+func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string, want bool) error {
+	_, userLayer, _, _, _, err := s.readMCPConfig("")
+	if err != nil {
+		return err
+	}
+	raw, exists := userLayer.MCPServers[name]
+	if !want {
+		if !exists {
+			return nil
+		}
+		if _, err := s.callClient("config/value/write", map[string]any{
+			"keyPath":       mcpServerKeyPath(name),
+			"mergeStrategy": "replace",
+			"value":         nil,
+		}); err != nil {
+			return err
+		}
+		s.reloadMCPServers()
+		s.broadcastMCPChanged()
+		return nil
+	}
+
+	// 现有的（如果有）：用来判断「配置是否已一致」以及保留 enabled 等字段。
+	cur := map[string]any{}
+	if exists {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	env := s.builtinMCPEnv()
+	// 已经是想要的样子（command / args / env 对得上）就不写：避免每次启动都 reload。
+	// 注意：fake/真实 config/read 解出来的字段可能是 map[string]any 或 map[string]string，
+	// sameEnvMap 两种都认。
+	if cmd, _ := cur["command"].(string); cmd == exe && hasStringArg(cur["args"], subcommand) &&
+		sameEnvMap(cur["env"], env) {
+		return nil
+	}
+	// 保留用户设置的 enabled（停用状态），其余字段按我们的写。
+	enabled, hasEnabled := cur["enabled"]
+	next := map[string]any{
+		"command": exe,
+		"args":    []string{subcommand},
+	}
+	if len(env) > 0 {
+		next["env"] = env
+	}
+	if hasEnabled {
+		next["enabled"] = enabled
+	}
+	if _, err := s.callClient("config/value/write", map[string]any{
+		"keyPath":       mcpServerKeyPath(name),
+		"mergeStrategy": "replace",
+		"value":         next,
+	}); err != nil {
+		return fmt.Errorf("写内置 MCP 服务 %s 失败: %w", name, err)
+	}
+	s.reloadMCPServers()
+	s.broadcastMCPChanged()
+	return nil
+}
+
+// sameEnvMap 判断现有配置里的 env 是否已经等于我们想要的（json 解出来的可能是 map[string]any）。
+func sameEnvMap(v any, want map[string]string) bool {
+	cur, ok := v.(map[string]any)
+	if !ok {
+		return len(want) == 0 && v == nil
+	}
+	if len(cur) != len(want) {
+		return false
+	}
+	for k, w := range want {
+		if s, ok := cur[k].(string); !ok || s != w {
+			return false
+		}
+	}
+	return true
+}
+
+// hasStringArg 判断 args 里是否含某个子命令（json 解出来的可能是 []any）。
+func hasStringArg(v any, want string) bool {
+	switch list := v.(type) {
+	case []string:
+		for _, s := range list {
+			if s == want {
+				return true
+			}
+		}
+	case []any:
+		for _, x := range list {
+			if s, ok := x.(string); ok && s == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// builtinMCPEnv 是内置服务需要的环境变量。
+//
+// 子命令是 codex 拉起的独立进程：`CODEXWEBUI_DATA_DIR` 不一定在它的环境里
+// （codex 用 config.toml 的 env 传，不是继承我们的环境）。所以 Ensure 时要把
+// 数据目录写进配置，子命令才能找到 runtime 目录（node / python / 字体）。
+func (s *Server) builtinMCPEnv() map[string]string {
+	if strings.TrimSpace(s.deps.DataDir) == "" {
+		return nil
+	}
+	return map[string]string{"CODEXWEBUI_DATA_DIR": s.deps.DataDir}
+}
