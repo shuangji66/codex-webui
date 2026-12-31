@@ -195,6 +195,12 @@ export interface Settings {
   /** 「设置 → 加速」：npm 镜像源（空串 = 不注入，跟随 npm 自己的配置）。 */
   npmMirror?: string;
 
+  /** 「设置 → CLI」内置搜索配置（密钥明文只写不读）。 */
+  searchBaseUrl?: string;
+  searchApiKeySet?: boolean;
+  searchCount?: number;
+  searchBingMarket?: string;
+
   tcpEnabled?: boolean;
   tcpPort?: number;
   tcpPasswordSet?: boolean;
@@ -215,6 +221,12 @@ export interface SettingsPatch {
 
   proxyUrl?: string;
   npmMirror?: string;
+
+  searchBaseUrl?: string;
+  searchApiKey?: string;
+  searchClearKey?: boolean;
+  searchCount?: number;
+  searchBingMarket?: string;
 
   tcpEnabled?: boolean;
   tcpPort?: number;

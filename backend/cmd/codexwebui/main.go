@@ -58,6 +58,8 @@ func main() {
 			os.Exit(runMCPBrowser())
 		case "mcp-office":
 			os.Exit(runMCPOffice())
+		case "mcp-web":
+			os.Exit(runMCPWeb())
 		}
 	}
 

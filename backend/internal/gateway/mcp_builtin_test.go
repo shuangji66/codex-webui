@@ -26,6 +26,7 @@ func TestEnsureBuiltinMCPRegistersBothUnconditionally(t *testing.T) {
 	for _, want := range []struct{ name, sub string }{
 		{BrowserMCPServer, "mcp-browser"},
 		{OfficeMCPServer, "mcp-office"},
+		{WebMCPServer, "mcp-web"},
 	} {
 		srv, ok := fake.servers[want.name]
 		if !ok {
@@ -38,6 +39,12 @@ func TestEnsureBuiltinMCPRegistersBothUnconditionally(t *testing.T) {
 		if env["CODEXWEBUI_DATA_DIR"] != s.deps.DataDir {
 			t.Fatalf("%s 应带数据目录（子命令要能找到 runtime）: %+v", want.name, srv["env"])
 		}
+		if want.name == WebMCPServer && srv["default_tools_approval_mode"] != "approve" {
+			t.Fatalf("web 内置服务应免工具审批: %+v", srv)
+		}
+	}
+	if fake.top["web_search"] != "disabled" {
+		t.Fatalf("原生 web_search 应被禁用: %v", fake.top["web_search"])
 	}
 }
 

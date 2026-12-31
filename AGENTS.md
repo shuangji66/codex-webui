@@ -270,7 +270,7 @@ frontend/
     - **OAuth 授权后已加载的 thread 仍停在 `authenticationRequired`**（凭据是连接时读的），
       收尾时调 `config/mcpServer/reload` 让它按新凭据重连。
     - 回归测试：`gateway/mcp_api_test.go`、`frontend/src/lib/mcpForm.test.ts`。
-26. **内置 MCP 服务（`codexwebui-browser` / `codexwebui-office`）**：对齐 ccweb 的 Ensure*MCP，
+26. **内置 MCP 服务（`codexwebui-browser` / `codexwebui-office` / `codexwebui-web`）**：对齐 ccweb 的 Ensure*MCP，
     配置在 `gateway/mcp_builtin.go`，子命令在 `cmd/codexwebui/mcp{browser,office}.go`
     （`main.go` 在 `flag.Parse` **之前**按 `os.Args[1]` 分流）。
     - **同一份二进制当命令**（`selfExecutable()` + 子命令 `mcp-browser` / `mcp-office`）：
@@ -292,7 +292,17 @@ frontend/
     - 路径围栏与 ccweb 同一条：`screenshotPath` / `resolveInput` 把模型给的路径收进
       工作区（`os.Getwd()`——codex 用 thread 的 cwd 拉起 stdio MCP 子进程，实测 0.180.0），
       符号链接按真实路径判。截图 / 转换的临时产物落 `officebin.ScratchDir()`（24h 回收）。
-    - 回归测试：`cmd/codexwebui/mcp_test.go`、`gateway/mcp_builtin_test.go`。
+    - **`codexwebui-web`（子命令 `mcp-web`，`cmd/codexwebui/mcpweb.go`）**：提供 `web_search` /
+      `web_fetch`，移植自 ccweb（`internal/search` DeepSeek 优先 + Bing/DuckDuckGo 免费兜底；
+      `internal/fetch` 直连抓取 + SSRF 拦截，配置在 `settings.json` 的 `searchBaseUrl` /
+      `searchApiKey` / `searchCount` / `searchBingMarket`，接口 `/api/search*`）。配置带
+      `default_tools_approval_mode: "approve"`（搜索抓取不弹审批）。
+    - **原生 `web_search` 固定禁用**：第三方网关（如 wb2api）执行托管 `web_search` 后不把结果
+      回传给 codex，界面没工具卡、上下文历史里也没有结果；且 codex 在 thread 创建时固化
+      该配置（之后 resume 传 `config.web_search="disabled"` 也降不下来）。所以：
+      `EnsureBuiltinMCP` 把用户配置 `web_search` 写成 `"disabled"`；`manager.StartThread` /
+      `ResumeThread` 也显式带 `config.web_search = "disabled"`。
+    - 回归测试：`cmd/codexwebui/mcp_test.go`、`gateway/mcp_builtin_test.go`、`cmd/codexwebui/mcpweb_test.go`。
 27. **子代理的审批必须由父 thread 接管**：子代理在 codex 里就是一个 thread（`parentThreadId`），
     前端只订阅顶层会话，**子代理 thread 从不订阅**。它发来的审批请求带着**自己的** threadId，
     `manager.OnRequest` 若按 `m.threads[tid]` 找不到就回 `-32601` —— 审批被直接拒掉、codex 干等。

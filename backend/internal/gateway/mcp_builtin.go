@@ -33,6 +33,8 @@ const (
 	BrowserMCPServer = "codexwebui-browser"
 	// OfficeMCPServer 是内置 Office（`codex-webui mcp-office`）。
 	OfficeMCPServer = "codexwebui-office"
+	// WebMCPServer 是内置联网搜索（`codex-webui mcp-web`），提供 web_search / web_fetch。
+	WebMCPServer = "codexwebui-web"
 )
 
 // builtinMCPServers 是本应用自己维护的用户级服务。
@@ -42,6 +44,7 @@ const (
 var builtinMCPServers = map[string]bool{
 	BrowserMCPServer: true,
 	OfficeMCPServer:  true,
+	WebMCPServer:     true,
 }
 
 // isBuiltinMCPServer 报告某个名字是否由本应用自己维护。
@@ -85,7 +88,15 @@ func (s *Server) EnsureBuiltinMCP() error {
 	if err := s.ensureOneBuiltinMCP(BrowserMCPServer, "mcp-browser", exe); err != nil {
 		return err
 	}
-	return s.ensureOneBuiltinMCP(OfficeMCPServer, "mcp-office", exe)
+	if err := s.ensureOneBuiltinMCP(OfficeMCPServer, "mcp-office", exe); err != nil {
+		return err
+	}
+	if err := s.ensureOneBuiltinMCP(WebMCPServer, "mcp-web", exe); err != nil {
+		return err
+	}
+	// 原生托管 web_search 对第三方网关不可靠（结果不可见、不进历史），统一禁用；
+	// 联网搜索走内置 MCP（codexwebui-web 的 web_search / web_fetch）。
+	return s.ensureWebSearchDisabled()
 }
 
 // ensureOneBuiltinMCP 同步一条内置服务的配置。
@@ -105,8 +116,9 @@ func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string) error {
 	// 已经是想要的样子（command / args / env 对得上）就不写：避免每次启动都 reload。
 	// 注意：fake/真实 config/read 解出来的字段可能是 map[string]any 或 map[string]string，
 	// sameEnvMap 两种都认。
+	approvalOK := name != WebMCPServer || cur["default_tools_approval_mode"] == "approve"
 	if cmd, _ := cur["command"].(string); cmd == exe && hasStringArg(cur["args"], subcommand) &&
-		sameEnvMap(cur["env"], env) {
+		sameEnvMap(cur["env"], env) && approvalOK {
 		return nil
 	}
 	// 保留用户设置的 enabled（停用状态），其余字段按我们的写。
@@ -114,6 +126,10 @@ func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string) error {
 	next := map[string]any{
 		"command": exe,
 		"args":    []string{subcommand},
+	}
+	if name == WebMCPServer {
+		// 搜索与网页抓取是只读外部查询（虽然 DeepSeek 档按次计费），不走逐次审批弹窗。
+		next["default_tools_approval_mode"] = "approve"
 	}
 	if len(env) > 0 {
 		next["env"] = env
@@ -179,4 +195,30 @@ func (s *Server) builtinMCPEnv() map[string]string {
 		return nil
 	}
 	return map[string]string{"CODEXWEBUI_DATA_DIR": s.deps.DataDir}
+}
+
+// ensureWebSearchDisabled 把用户配置 config.toml 的 web_search 写成 "disabled"（已是则不写）。
+// 原生托管工具由 MCP 的 web_search 替代，避免模型在两个来源之间摇摆。
+func (s *Server) ensureWebSearchDisabled() error {
+	res, err := s.callClient("config/read", map[string]any{})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Config struct {
+			WebSearch string `json:"web_search"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return err
+	}
+	if out.Config.WebSearch == "disabled" {
+		return nil
+	}
+	_, err = s.callClient("config/value/write", map[string]any{
+		"keyPath":       "web_search",
+		"mergeStrategy": "replace",
+		"value":         "disabled",
+	})
+	return err
 }
