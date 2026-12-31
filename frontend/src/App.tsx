@@ -3,6 +3,7 @@ import { useAppStore } from "./store/useAppStore";
 import { LeftSidebar } from "./components/layout/LeftSidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { MessageList } from "./components/chat/MessageList";
+import { PendingDock } from "./components/chat/PendingDock";
 import { Composer } from "./components/chat/Composer";
 import { RightSidebar } from "./components/right/RightSidebar";
 import { LoginGate } from "./components/settings/LoginGate";
@@ -270,16 +271,13 @@ function ChatView() {
 
   return (
     <>
-      {snapshot ? (
-        <MessageList
-          snapshot={snapshot}
-          pending={ts?.pending ?? []}
-          onResolve={resolveApproval}
-        />
-      ) : (
-        <div className="flex-1" />
-      )}
-      <Composer />
+      {snapshot ? <MessageList snapshot={snapshot} /> : <div className="flex-1" />}
+      {/* 审批 / 提问浮层挂在输入框上方（覆盖消息区，不占布局高度）：消息区是滚动容器，
+          卡片挂在文档流末尾时往上翻历史就看不见，而审批是阻塞的。 */}
+      <div className="relative shrink-0">
+        <PendingDock pending={ts?.pending ?? []} onResolve={resolveApproval} />
+        <Composer />
+      </div>
     </>
   );
 }
