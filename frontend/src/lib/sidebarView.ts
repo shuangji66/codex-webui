@@ -5,13 +5,13 @@
 import type { Conversation, Snapshot, WorkspaceEntry } from "../transport/types";
 import { belongsTo, cleanPath, sortConversations } from "./workspaces";
 
-/** 侧栏状态灯的两档（见 LeftSidebar 的 SessionDot）：null = 不画。 */
-export type SessionMark = "attention" | "done" | null;
+/** 侧栏状态灯（见 LeftSidebar 的 SessionDot）：null = 不画。 */
+export type SessionMark = "ongoing" | "attention" | "done" | null;
 
 /**
  * 一条会话在侧栏里该画什么状态灯。
  *
- * 只保留两档（对齐用户要求）：需处理（审批挂起 / thread 出错）与完成未看（绿点）。
+ * 进行中（转圈）优先，其次是需处理（审批挂起 / thread 出错）与完成未看（绿点）。
  * 「未运行 / 空闲」一律不画——所有 thread 共享同一个 app-server 进程，没有独立进程可指示。
  *
  * 正在看的对话跑完不挂绿点：结果就在眼前，挂个绿点只会让人以为漏了什么。
@@ -24,6 +24,10 @@ export function sessionMark(
   const ts = conv.threadId ? byThread[conv.threadId] : undefined;
   const snap = ts?.snapshot;
   const flags = snap?.activeFlags ?? [];
+  const ongoing =
+    snap?.status === "active" ||
+    (snap?.turns ?? []).some((t) => t.status === "inProgress");
+  if (ongoing) return "ongoing";
   const needsAttention =
     (ts?.pending.length ?? 0) > 0 ||
     (snap?.pending?.length ?? 0) > 0 ||

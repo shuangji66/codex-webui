@@ -362,7 +362,7 @@ body {
 
 .state-dot-spin {
   transform-origin: center;
-  animation: state-dot-spin 1.5s linear infinite;
+  animation: state-dot-spin 1.5s linear infinite !important;
 }
 
 .state-dot-track,
@@ -379,7 +379,7 @@ body {
 
 .state-dot-arc {
   stroke-dasharray: 12 150;
-  animation: state-dot-dash 1.5s ease-in-out infinite;
+  animation: state-dot-dash 1.5s ease-in-out infinite !important;
 }
 
 @keyframes state-dot-spin {

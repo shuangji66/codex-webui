@@ -148,6 +148,27 @@ describe("侧栏状态灯", () => {
     expect(sessionMark({ id: "c", threadId: "t" }, { t: { snapshot: snap(), pending: [] } }, {})).toBeNull();
   });
 
+  it("进行中（active / inProgress 轮次）→ 转圈，且优先于其他标记", () => {
+    const pending = [{ requestId: "r", method: "m", params: {}, receivedAtMs: 0 }];
+    expect(
+      sessionMark({ id: "c", threadId: "t" }, { t: { snapshot: snap({ status: "active" }), pending: [] } }, {}),
+    ).toBe("ongoing");
+    expect(
+      sessionMark(
+        { id: "c", threadId: "t" },
+        { t: { snapshot: snap({ turns: [{ id: "turn1", status: "inProgress", items: [] }] }), pending: [] } },
+        { c: true },
+      ),
+    ).toBe("ongoing");
+    expect(
+      sessionMark(
+        { id: "c", threadId: "t" },
+        { t: { snapshot: snap({ status: "active" }), pending } },
+        { c: true },
+      ),
+    ).toBe("ongoing");
+  });
+
   it("审批挂起 / 出错 → 需处理", () => {
     const pending = [{ requestId: "r", method: "m", params: {}, receivedAtMs: 0 }];
     expect(sessionMark({ id: "c", threadId: "t" }, { t: { snapshot: snap(), pending } }, {})).toBe("attention");

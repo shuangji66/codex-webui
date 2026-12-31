@@ -30,6 +30,7 @@ import {
   useExpandedWorkspaces,
 } from "../../lib/workspaceExpand";
 import { Menu, type MenuItem } from "../common/Menu";
+import { StateDot } from "../common/StateDot";
 import {
   BrandMark,
   IconArchive,
@@ -1172,12 +1173,14 @@ function SessionRow({
 }
 
 /**
- * 侧栏状态灯（对齐 ccweb 的 StateDot，但只保留两档）：
+ * 侧栏状态灯（对齐 ccweb 的 StateDot）：
+ *   - 进行中：转圈（thread active / 有 inProgress 轮次）；
  *   - 需处理：审批挂起 / thread 出错 → 强调色点；
  *   - 完成未看：一轮在别的对话里跑完 → 绿点。
  * 其余一律不画：所有 thread 共享同一个 app-server 进程，「未运行」灰点在这里没有含义。
  */
-function SessionDot({ mark }: { mark: "attention" | "done" | null }) {
+function SessionDot({ mark }: { mark: "ongoing" | "attention" | "done" | null }) {
+  if (mark === "ongoing") return <StateDot state="ongoing" size={12} title="进行中" />;
   if (!mark) return null;
   const cls = mark === "attention" ? "bg-brand" : "bg-ok";
   return (
