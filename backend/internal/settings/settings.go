@@ -3,9 +3,9 @@ package settings
 
 import (
 	"encoding/json"
-	"net/url"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +112,11 @@ type Settings struct {
 	TCPPasswordSalt string `json:"tcpPasswordSalt,omitempty"`
 	// LoginTTLHours 是 TCP 登录会话的有效期（小时，12–72，默认 24）。
 	LoginTTLHours int `json:"loginTtlHours"`
+	// UsageStatsEnabled 是 token 用量统计的开关（默认关闭）。
+	//
+	// 打开后由后台定时扫描 codex 的 rollout（`$CODEX_HOME/sessions/**`）累计到
+	// `internal/usagestat` 的账本，供「用量」页按区间查询（对齐 ccweb）。
+	UsageStatsEnabled bool `json:"usageStatsEnabled,omitempty"`
 }
 
 // Selection 是「新对话用哪一档模型」：provider + model + 推理等级。
@@ -162,11 +167,11 @@ type Public struct {
 	DefaultApprovalPolicy   string    `json:"defaultApprovalPolicy,omitempty"`
 	AllowedRoots            []string  `json:"allowedRoots,omitempty"`
 	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
-	ProxyURL string `json:"proxyUrl"`
-	SearchBaseURL      string `json:"searchBaseUrl"`
-	SearchAPIKeySet    bool   `json:"searchApiKeySet"`
-	SearchCount        int    `json:"searchCount"`
-	SearchBingMarket   string `json:"searchBingMarket"`
+	ProxyURL         string `json:"proxyUrl"`
+	SearchBaseURL    string `json:"searchBaseUrl"`
+	SearchAPIKeySet  bool   `json:"searchApiKeySet"`
+	SearchCount      int    `json:"searchCount"`
+	SearchBingMarket string `json:"searchBingMarket"`
 	// NpmMirror 永远给出确定的取值（永远不是指针）：默认阿里云镜像，
 	// 显式选了「不注入」时是空串。
 	NpmMirror      string `json:"npmMirror"`
@@ -174,6 +179,8 @@ type Public struct {
 	TCPPort        int    `json:"tcpPort"`
 	TCPPasswordSet bool   `json:"tcpPasswordSet"`
 	LoginTTLHours  int    `json:"loginTtlHours"`
+	// UsageStatsEnabled 是用量统计开关（默认关闭）。
+	UsageStatsEnabled bool `json:"usageStatsEnabled"`
 }
 
 // Patch 是设置写入的局部更新入参：nil = 不改该字段。
@@ -192,18 +199,21 @@ type Patch struct {
 	DefaultApprovalPolicy   *string    `json:"defaultApprovalPolicy"`
 	AllowedRoots            *[]string  `json:"allowedRoots"`
 
-	ProxyURL  *string `json:"proxyUrl"`
+	ProxyURL         *string `json:"proxyUrl"`
 	SearchBaseURL    *string `json:"searchBaseUrl"`
 	SearchAPIKey     *string `json:"searchApiKey"`
 	SearchClearKey   *bool   `json:"searchClearKey"`
 	SearchCount      *int    `json:"searchCount"`
 	SearchBingMarket *string `json:"searchBingMarket"`
-	NpmMirror *string `json:"npmMirror"`
+	NpmMirror        *string `json:"npmMirror"`
 
 	TCPEnabled    *bool   `json:"tcpEnabled"`
 	TCPPort       *int    `json:"tcpPort"`
 	TCPPassword   *string `json:"tcpPassword"`
 	LoginTTLHours *int    `json:"loginTtlHours"`
+
+	// UsageStatsEnabled 是用量统计开关；nil = 不改。
+	UsageStatsEnabled *bool `json:"usageStatsEnabled"`
 }
 
 // Normalize 把读取到的配置收敛到合法取值（手改配置 / 旧版本留下的坏值）。
@@ -376,6 +386,7 @@ func (s Settings) public() Public {
 		TCPPort:                 s.TCPPort,
 		TCPPasswordSet:          s.TCPPasswordHash != "",
 		LoginTTLHours:           s.LoginTTLHours,
+		UsageStatsEnabled:       s.UsageStatsEnabled,
 	}
 }
 
@@ -516,6 +527,9 @@ func (st *Store) Apply(p Patch) (Public, error) {
 			return Public{}, fmt.Errorf("登录有效期必须在 %d–%d 小时之间", MinLoginTTLHours, MaxLoginTTLHours)
 		}
 		next.LoginTTLHours = *p.LoginTTLHours
+	}
+	if p.UsageStatsEnabled != nil {
+		next.UsageStatsEnabled = *p.UsageStatsEnabled
 	}
 	if next.TCPEnabled && next.TCPPasswordHash == "" {
 		return Public{}, errors.New("开启端口访问前请先设置访问密码")

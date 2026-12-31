@@ -40,6 +40,7 @@ import (
 	"codexwebui/backend/internal/settings"
 	"codexwebui/backend/internal/terminal"
 	"codexwebui/backend/internal/trimapi"
+	"codexwebui/backend/internal/usagestat"
 	"codexwebui/backend/internal/webui"
 	"codexwebui/backend/internal/workspace"
 )
@@ -285,6 +286,16 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	termMgr := terminal.NewManager(terminal.Options{})
 	defer termMgr.CloseAll()
 
+	// Token 用量账本（定时扫 codex rollout，按 UTC 小时 × 模型累计；见 internal/usagestat）。
+	// 扫描目标 CODEX_HOME 与拉起 codex 子进程用的是同一份解析逻辑（resolveDataCodexHome）。
+	usageStore, usageErr := usagestat.Open(filepath.Join(dataDir, "usage"))
+	if usageErr != nil {
+		log.Printf("用量统计不可用: %v", usageErr)
+		usageStore = nil
+	} else if err := usageStore.SetEnabled(st.Get().UsageStatsEnabled); err != nil {
+		log.Printf("写入用量统计开关失败: %v", err)
+	}
+
 	assets, _ := webui.FS()
 	srv := gateway.New(gateway.Deps{
 		Settings:      st,
@@ -311,6 +322,8 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 		DWS:           dwsCLIMgr,
 		WeComCLI:      wecomCLIMgr,
 		RuntimeBinDir: runtimeBinDir,
+		Usage:         usageStore,
+		CodexHome:     func() string { return resolveDataCodexHome(st.Get().CodexHome, dataDir) },
 		Version:       version,
 		Assets:        assets,
 	})
@@ -326,6 +339,9 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSig()
+
+	// 后台定时扫 rollout（首次立刻扫一轮，增量续读）。
+	go srv.StartUsageScanLoop(ctx)
 
 	errCh := make(chan error, 2)
 

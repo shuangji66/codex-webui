@@ -558,9 +558,19 @@ func (t *Thread) onTurnPlan(params json.RawMessage) {
 }
 
 func (t *Thread) onTokenUsage(params json.RawMessage) {
+	// 解析成强类型投影（上下文占用 / 缓存命中率由后端算，见 tokenusage.go），
+	// 原始 params 只在解析失败时原样透传（老版本 / 形状变化时不至于整条丢掉）。
+	v, ok := ParseTokenUsage(params)
 	t.mu.Lock()
-	t.tokenUsage = append(json.RawMessage(nil), params...)
+	if ok {
+		v = mergeTokenUsage(t.tokenUsage, v)
+		t.tokenUsage = v
+	}
 	t.mu.Unlock()
+	if ok {
+		t.emitThread(KindTokenUsage, v)
+		return
+	}
 	t.emitThread(KindTokenUsage, params)
 }
 

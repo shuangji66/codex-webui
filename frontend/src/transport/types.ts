@@ -80,13 +80,35 @@ export interface PendingApproval {
   agentThreadId?: string;
 }
 
+/**
+ * thread 级用量投影（后端 `thread.TokenUsage` 的镜像）。
+ *
+ * 口径（后端算好，前端只展示）：`last.inputTokens` **已含** `cachedInputTokens`
+ * 与 `cacheWriteInputTokens`（都是它的子集，不是并列项）；`reasoningOutputTokens`
+ * 是 `outputTokens` 的子集。`contextTokens` 是「当前上下文占用」（最近一次请求的
+ * 输入侧；压缩后取压缩后的上下文大小），`cacheHitRate` = cached / inputTokens。
+ */
+export interface TokenUsageBreakdown {
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  totalTokens: number;
+}
+
 export interface TokenUsage {
   threadId?: string;
-  tokenUsage?: {
-    total?: { totalTokens?: number; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number };
-    last?: { totalTokens?: number; inputTokens?: number; outputTokens?: number };
-    modelContextWindow?: number | null;
-  };
+  turnId?: string;
+  total: TokenUsageBreakdown;
+  last: TokenUsageBreakdown;
+  /** 上下文窗口（codex 已扣 5% 预留）；空 = 模型没报。 */
+  modelContextWindow?: number | null;
+  /** 当前上下文占用（最近一次请求的输入侧；压缩后 = 压缩后的上下文大小）。 */
+  contextTokens: number;
+  /** 最近一次请求的缓存命中率（0..1）；inputTokens 为 0 时没有。 */
+  cacheHitRate?: number | null;
+  updatedAtMs?: number;
 }
 
 export interface Snapshot {

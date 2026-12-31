@@ -95,8 +95,9 @@ type Thread struct {
 	// activeFlags 是 active 时的附加标记（waitingOnApproval / waitingOnUserInput）。
 	activeFlags []string
 
-	// tokenUsage 是最近一次 thread/tokenUsage/updated 的载荷。
-	tokenUsage json.RawMessage
+	// tokenUsage 是当前 thread 的用量投影（由 thread/tokenUsage/updated 归约而来，
+	// 见 tokenusage.go：上下文占用 / 缓存命中率都是后端算好的派生字段）。
+	tokenUsage *TokenUsage
 	// diff 是本轮聚合 diff（turn/diff/updated）。
 	diff string
 	// plan 是 update_plan 的步骤清单（turn/plan/updated）。
@@ -197,7 +198,7 @@ type Snapshot struct {
 	ActiveFlags []string          `json:"activeFlags,omitempty"`
 	Turns       []Turn            `json:"turns"`
 	Pending     []PendingApproval `json:"pending,omitempty"`
-	TokenUsage  json.RawMessage   `json:"tokenUsage,omitempty"`
+	TokenUsage  *TokenUsage       `json:"tokenUsage,omitempty"`
 	Diff        string            `json:"diff,omitempty"`
 	Plan        json.RawMessage   `json:"plan,omitempty"`
 }
@@ -218,14 +219,31 @@ func (t *Thread) Snapshot() Snapshot {
 	for _, p := range t.pending {
 		pend = append(pend, *p)
 	}
+	var usage *TokenUsage
+	if t.tokenUsage != nil {
+		cp := *t.tokenUsage
+		usage = &cp
+	}
 	return Snapshot{
 		Meta:        t.meta,
 		Status:      t.status,
 		ActiveFlags: append([]string(nil), t.activeFlags...),
 		Turns:       turns,
 		Pending:     pend,
-		TokenUsage:  t.tokenUsage,
+		TokenUsage:  usage,
 		Diff:        t.diff,
 		Plan:        t.plan,
 	}
 }
+
+// TokenUsage 返回当前用量投影（副本；没有时返回 nil）。
+func (t *Thread) TokenUsage() *TokenUsage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.tokenUsage == nil {
+		return nil
+	}
+	cp := *t.tokenUsage
+	return &cp
+}
+

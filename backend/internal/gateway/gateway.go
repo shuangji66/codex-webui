@@ -33,6 +33,7 @@ import (
 	"codexwebui/backend/internal/settings"
 	"codexwebui/backend/internal/terminal"
 	"codexwebui/backend/internal/thread"
+	"codexwebui/backend/internal/usagestat"
 )
 
 // Deps 是网关的依赖。
@@ -76,6 +77,11 @@ type Deps struct {
 	RuntimeBinDir string
 	// CodexBinary 返回当前期望生效的 codex 二进制路径（由装配层给出：托管优先，其次配置）。
 	CodexBinary func() string
+	// Usage 是 token 用量账本（定时扫 codex rollout，见 internal/usagestat）；
+	// 可为 nil（未启用统计 / 单测）。
+	Usage *usagestat.Store
+	// CodexHome 返回当前生效的 CODEX_HOME（扫描 rollout 用；可为 nil）。
+	CodexHome func() string
 	// Version 是进程版本号。
 	Version string
 	// Assets 是内嵌前端产物（可为 nil：只提供 API）。
@@ -111,6 +117,9 @@ type Server struct {
 
 	// mcpOAuth 是一次进行中的远程 MCP 授权（临时端口 + 回调转发，见 mcp_api.go）。
 	mcpOAuth mcpOAuthState
+
+	// usage 是用量扫描的运行状态（见 usage_api.go）。
+	usage usageScanState
 }
 
 // maxConcurrentLoginChecks 限制同时进行的 PBKDF2 密码校验数（进程级）。
@@ -203,6 +212,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/settings/proxy", s.handleApplyProxy)
 	s.mux.HandleFunc("/api/search", s.authed(s.handleSearchGet))
 	s.mux.HandleFunc("/api/search/config", s.authed(s.handleSearchConfig))
+	s.mux.HandleFunc("/api/usage", s.authed(s.handleUsage))
+	s.mux.HandleFunc("/api/usage/settings", s.authed(s.handleUsageSettings))
+	s.mux.HandleFunc("/api/usage/rescan", s.authed(s.handleUsageRescan))
 	s.mux.HandleFunc("/api/search/test", s.authed(s.handleSearchTest))
 	s.mux.HandleFunc("/api/history", s.handleHistory)
 	s.mux.HandleFunc("/ws", s.handleWS)

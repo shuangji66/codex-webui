@@ -76,6 +76,13 @@ type Manager struct {
 	subagents map[string]string
 	closed    bool
 
+	// earlyUsage 暂存「thread 还没在池子里时收到的 tokenUsage 通知」：
+	// `thread/resume` 之后 codex 会立刻重放一条 `thread/tokenUsage/updated`，
+	// 而它跑在 app-server 读循环 goroutine 上、`ensureThread` 跑在调用方 goroutine 上，
+	// 两者有竞态——通知先到时 th 还是 nil，直接丢掉的话打开旧会话就没有上下文占用
+	// （要等下一次请求才有）。这里按 threadId 暂存最后一条，ensureThread 建好后回填。
+	earlyUsage map[string]json.RawMessage
+
 	// globalNotif 接收**没有 threadId** 的通知（如 mcpServer/oauthLogin/completed、
 	// account/login/completed），由网关装配（见 SetGlobalNotification）。
 	//
@@ -97,6 +104,7 @@ func New(opts Options) *Manager {
 		threads:    make(map[string]*thread.Thread),
 		lastActive: make(map[string]time.Time),
 		subagents:  make(map[string]string),
+		earlyUsage: make(map[string]json.RawMessage),
 	}
 }
 
@@ -332,6 +340,16 @@ func (m *Manager) OnNotification(method string, params json.RawMessage) {
 		if parent != nil && method == "serverRequest/resolved" {
 			parent.HandleNotification(method, params)
 		}
+		// resume 后重放的 tokenUsage 通知：此时 thread 可能还没被 ensureThread 建出来
+		// （读循环 goroutine 与调用方 goroutine 的竞态），暂存最后一条，建好后回填。
+		if method == "thread/tokenUsage/updated" {
+			m.mu.Lock()
+			if m.earlyUsage == nil {
+				m.earlyUsage = make(map[string]json.RawMessage)
+			}
+			m.earlyUsage[tid] = append(json.RawMessage(nil), params...)
+			m.mu.Unlock()
+		}
 		// 其余未订阅的 thread 的通知：忽略（订阅后靠 snapshot 补全）。
 		return
 	}
@@ -432,8 +450,8 @@ func (s threadSender) ReplyError(id json.RawMessage, code int, message string) e
 // ensureThread 返回（或创建）thread 状态对象，并登记活跃时间。
 func (m *Manager) ensureThread(id string) *thread.Thread {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	th := m.threads[id]
+	var early json.RawMessage
 	if th == nil {
 		th = thread.New(id, threadSender{m: m}, m.opts.Emitter)
 		// 在这个 thread 的 item 里发现子代理 thread id 时登记归属：
@@ -441,8 +459,18 @@ func (m *Manager) ensureThread(id string) *thread.Thread {
 		parent := id
 		th.SetSubagentHook(func(childID string) { m.registerSubagent(parent, childID) })
 		m.threads[id] = th
+		// 取出「thread 还没建出来时先到的」tokenUsage 通知（resume 重放的那条）。
+		if early = m.earlyUsage[id]; len(early) > 0 {
+			delete(m.earlyUsage, id)
+		}
 	}
 	m.lastActive[id] = time.Now()
+	m.mu.Unlock()
+	// 回填放在锁外：HandleNotification 会触发事件广播（Emitter 可能做阻塞操作），
+	// 不能在持着 m.mu 时调。
+	if len(early) > 0 {
+		th.HandleNotification("thread/tokenUsage/updated", early)
+	}
 	return th
 }
 
@@ -467,6 +495,7 @@ func (m *Manager) forgetThread(id string) {
 	defer m.mu.Unlock()
 	delete(m.threads, id)
 	delete(m.lastActive, id)
+	delete(m.earlyUsage, id)
 	// 它名下的子代理归属一起清掉（父 thread 不在了，留着会指向空对象）。
 	for child, parent := range m.subagents {
 		if parent == id {

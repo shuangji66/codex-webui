@@ -375,6 +375,31 @@ frontend/
       `frontend/src/store/threadState.test.ts`（数字 requestId 接住与去重）、
       `frontend/src/lib/approval.test.ts`（availableDecisions 裁剪）。
 
+30. **用量 / 上下文占用 / 缓存命中（0.180.0 实测，改这块别改回去）**：
+    - `thread/tokenUsage/updated` 的载荷是 `{threadId,turnId,tokenUsage:{total,last,modelContextWindow}}`，
+      `total`/`last` 都是 `{inputTokens,cachedInputTokens,cacheWriteInputTokens,outputTokens,reasoningOutputTokens,totalTokens}`。
+      **`inputTokens` 已包含 `cachedInputTokens` 与 `cacheWriteInputTokens`**（mock 回 input=1000/cached=800/cacheWrite=100 →
+      codex 报 input=1000、total=input+output）——三者不是并列项，**不能相加**（否则翻倍）。
+      `reasoningOutputTokens` 是 `outputTokens` 的子集，只作附注。
+    - 上下文占用 = 最近一次请求的 `last.inputTokens`；缓存命中率 = `last.cachedInputTokens / last.inputTokens`。
+      压缩（compact）后 codex 会推一条 `last` 只有 `totalTokens` 有值（其余全 0）的「压缩标记」：
+      上下文占用取 `totalTokens`，**保留上一条的 last 明细与命中率**（`thread/tokenusage.go` 的 `mergeTokenUsage`）。
+    - **`modelContextWindow` 已扣 5% 预留**（config `model_context_window=200000` 实测报 190000），
+      直接用，不要再换算。
+    - **`thread/resume` 会重放一条 `tokenUsage` 通知**（历史累计立刻恢复），它可能比 `ensureThread` 先到
+      （读循环 goroutine 与调用方 goroutine 竞态）→ `manager.earlyUsage` 暂存、建好 thread 后回填。
+    - `account/usage/read` 需要 ChatGPT 账号（API Key/第三方报 `codex account authentication required`），不能当主数据源；
+      `thread/list` / `thread/read` / `thread/turns/list` 都不带 tokenUsage。
+    - 跨会话统计靠**扫 rollout**（`internal/usagestat`）：`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`
+      与 `archived_sessions/`，每行 `token_usage_record` 带 `usage`/`turn_id`/`model` + 文件 `timestamp`，
+      按 `response_id` 去重、按 UTC 小时 × 模型分桶；**不要**同时数 `event_msg.token_count`（同一个数的第二次记录，会翻倍）。
+      口径换算：`Usage.In = input_tokens - cached - cache_write`（保证 `Input() == codex input_tokens`）。
+    - 用量页开关是 `settings.UsageStatsEnabled`（默认关）；`/api/usage/settings` 的 POST 必须同时写 settings.json，
+      否则重启后又变回关闭。`LoadHistory` 要按 `nextCursor` 翻页拉完（底栏「N 轮」= turns.length，只拉 200 轮会少算）。
+    - 回归测试：`thread/tokenusage_test.go`、`manager/manager_test.go`（`TestEarlyTokenUsageNotificationIsReplayed` /
+      `TestFetchAllTurnsPaginates`）、`usagestat/usage_test.go`、`gateway/usage_api_test.go`、
+      `frontend/src/lib/usage.test.ts`、`frontend/src/components/chat/UsageStats.test.tsx`。
+
 ## 4. 飞牛与双通道约定
 
 1. **uid 只认 `unix` 通道的 `X-Trim-Userid`**：`ChannelHandler(ChannelUnix, base)` 包装的请求才允许读这个头；
