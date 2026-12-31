@@ -7,6 +7,32 @@ function pa(method: string, params: Record<string, unknown> = {}): PendingApprov
 }
 
 describe("approvalOptions", () => {
+  it("按 codex 的 availableDecisions 裁剪按钮（实测命令审批只给 accept / 带规则 / cancel）", () => {
+    const opts = approvalOptions(
+      pa("item/commandExecution/requestApproval", {
+        command: "touch /etc/zz",
+        proposedExecpolicyAmendment: ["touch", "/etc/zz"],
+        availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["touch", "/etc/zz"] } }, "cancel"],
+      }),
+    );
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "永久允许规则", "拒绝并中断"]);
+    // 没有 acceptForSession / decline 时不该出现那两个按钮
+    expect(opts.some((o) => o.label === "本会话都允许")).toBe(false);
+    expect(opts.some((o) => o.label === "拒绝")).toBe(false);
+  });
+
+  it("没有 availableDecisions（老版本）时退回给全部按钮", () => {
+    const opts = approvalOptions(pa("item/commandExecution/requestApproval", { command: "ls" }));
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "本会话都允许", "拒绝", "拒绝并中断"]);
+  });
+
+  it("availableDecisions 只给 decline / cancel 时只剩拒绝组", () => {
+    const opts = approvalOptions(
+      pa("item/fileChange/requestApproval", { availableDecisions: ["decline", "cancel"] }),
+    );
+    expect(opts.map((o) => o.label)).toEqual(["拒绝", "拒绝并中断"]);
+  });
+
   it("命令审批：允许组在前、拒绝组靠右（deny 标记），本会话一档标 soft", () => {
     const opts = approvalOptions(pa("item/commandExecution/requestApproval"));
     expect(opts.map((o) => o.label)).toEqual(["允许一次", "本会话都允许", "拒绝", "拒绝并中断"]);

@@ -14,7 +14,7 @@
 //   - 收起成一行标题后**离开浮层、进文档流**（收起就是为了先读上面那段话，留在浮层里
 //     照样把正文盖住）。
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import type { PendingApproval } from "../../transport/types";
+import { approvalKey, type PendingApproval } from "../../transport/types";
 import {
   buildAskAnswers,
   emptyAskDrafts,
@@ -59,7 +59,7 @@ function AskCard({
   collapsed: collapsedProp,
   onToggleCollapsed,
 }: Props & { questions: AskQuestion[] }) {
-  const requestId = approval.requestId;
+  const requestId = approvalKey(approval.requestId);
   const [progress, setProgress] = useState(() => {
     const saved = loadAskProgress(requestId, questions);
     return saved ?? { index: 0, drafts: emptyAskDrafts(questions) };

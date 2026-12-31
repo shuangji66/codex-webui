@@ -300,19 +300,14 @@ func (s *Server) wsResolve(c *wsClient, data json.RawMessage) {
 	if topic == "" {
 		return
 	}
-	var body struct {
-		RequestID string          `json:"requestId"`
-		Result    json.RawMessage `json:"result"`
-		Error     string          `json:"error"`
-	}
-	if err := json.Unmarshal(data, &body); err != nil {
+	body, err := decodeResolveRequestJSON(data)
+	if err != nil || body.RequestID == "" {
 		return
 	}
 	th := s.deps.Manager.Thread(topic)
 	if th == nil {
 		return
 	}
-	var err error
 	if body.Error != "" {
 		err = th.ResolveError(body.RequestID, -32603, body.Error)
 	} else {

@@ -533,18 +533,61 @@ func (s *Server) steerTurn(w http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// resolveRequest 是审批回包的请求体（HTTP 与 WS 两条入口共用）。
+type resolveRequest struct {
+	// RequestID 是 JSON-RPC 的 id：codex 服务端请求里它是**数字**（实测 0、1…），
+	// 也可能是字符串。按 json.RawMessage 接再用 thread.ApprovalKey 归一成字符串；
+	// 写成 string 字段会在回传数字 id 时解码失败 → 400「请求体非法」。
+	RequestID string
+	Result    json.RawMessage
+	Error     string
+}
+
+func decodeResolveRequest(r *http.Request) (resolveRequest, error) {
+	var raw struct {
+		RequestID json.RawMessage `json:"requestId"`
+		Result    json.RawMessage `json:"result"`
+		Error     string          `json:"error"`
+	}
+	if err := readJSON(r, &raw); err != nil {
+		return resolveRequest{}, err
+	}
+	return resolveRequest{
+		RequestID: thread.ApprovalKey(raw.RequestID),
+		Result:    raw.Result,
+		Error:     raw.Error,
+	}, nil
+}
+
+// decodeResolveRequestJSON 同上，给 WS 的 data 用。
+func decodeResolveRequestJSON(data json.RawMessage) (resolveRequest, error) {
+	var raw struct {
+		RequestID json.RawMessage `json:"requestId"`
+		Result    json.RawMessage `json:"result"`
+		Error     string          `json:"error"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return resolveRequest{}, err
+	}
+	return resolveRequest{
+		RequestID: thread.ApprovalKey(raw.RequestID),
+		Result:    raw.Result,
+		Error:     raw.Error,
+	}, nil
+}
+
 func (s *Server) resolveApproval(w http.ResponseWriter, r *http.Request, id string) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
 		return
 	}
-	var body struct {
-		RequestID string          `json:"requestId"`
-		Result    json.RawMessage `json:"result"`
-		Error     string          `json:"error"`
-	}
-	if err := readJSON(r, &body); err != nil {
+	body, err := decodeResolveRequest(r)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
+		return
+	}
+	if body.RequestID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 requestId"})
 		return
 	}
 	th := s.deps.Manager.Thread(id)
@@ -552,7 +595,6 @@ func (s *Server) resolveApproval(w http.ResponseWriter, r *http.Request, id stri
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未订阅该 thread"})
 		return
 	}
-	var err error
 	if body.Error != "" {
 		err = th.ResolveError(body.RequestID, -32603, body.Error)
 	} else {

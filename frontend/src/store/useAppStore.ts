@@ -8,6 +8,7 @@ import type {
   TurnInputItem,
   WorkspaceEntry,
 } from "../transport/types";
+import { approvalKey } from "../transport/types";
 import {
   api,
   apiGet,
@@ -552,6 +553,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   resolveApproval: async (requestId: string, result: unknown, error?: string) => {
     const conv = get().conversations.find((c) => c.id === get().activeConversationId);
     if (!conv?.threadId) return;
+    const key = approvalKey(requestId);
     // 乐观移除本地 pending（服务端随后会广播 approval/resolved）。
     set((s) => {
       const cur = s.byThread[conv.threadId!];
@@ -561,14 +563,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...s.byThread,
           [conv.threadId!]: {
             ...cur,
-            pending: cur.pending.filter((p) => p.requestId !== requestId),
+            pending: cur.pending.filter((p) => approvalKey(p.requestId) !== key),
           },
         },
       };
     });
     try {
       await apiPost(`/api/thread/${encodeURIComponent(conv.threadId)}/resolve`, {
-        requestId,
+        requestId: key,
         result,
         ...(error ? { error } : {}),
       });

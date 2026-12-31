@@ -63,6 +63,27 @@ describe("threadState", () => {
     expect(s.snapshot!.turns[0].items[0].raw.aggregatedOutput).toBe("out\n");
   });
 
+  it("数字 requestId（codex 实测 id 从 0 起）的审批要接住，不能被当假值丢掉", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "approval/request", {
+      requestId: 0,
+      method: "item/commandExecution/requestApproval",
+      params: {},
+      receivedAtMs: 1,
+    });
+    expect(s.pending).toHaveLength(1);
+    // 同一条重复推送去重（数字与字符串两种形态都算同一条）
+    s = applyEvent(s, "approval/request", {
+      requestId: "0",
+      method: "item/commandExecution/requestApproval",
+      params: {},
+      receivedAtMs: 2,
+    });
+    expect(s.pending).toHaveLength(1);
+    s = applyEvent(s, "approval/resolved", { requestId: 0 });
+    expect(s.pending).toHaveLength(0);
+  });
+
   it("审批挂起去重，resolved 移除", () => {
     let s = applySnapshot(baseSnap());
     const pa = { requestId: "7", method: "item/commandExecution/requestApproval", params: {}, receivedAtMs: 1 };

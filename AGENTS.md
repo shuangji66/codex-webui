@@ -342,6 +342,25 @@ frontend/
       `gateway/providers_api_test.go`（`TestProviderSetDefaultEndpointGone`）、
       `frontend/src/lib/models.test.ts`（`modelEfforts / normalizeEffort`）。
 
+29. **审批 / 提问的 requestId 是 JSON-RPC id，实测是数字（0 起），不是字符串**：
+    - codex 0.180.0 的服务端请求是 `{"id":0,"method":"item/commandExecution/requestApproval",…}`；
+      RequestId schema 是 `string | int64`，两种都可能来。三条硬规矩：
+    - 后端挂起表的键一律过 `thread.ApprovalKey(id)`（数字 `0` 与字符串 `"0"` 归一成同一个键）；
+      `gateway` 两处回包入口（HTTP `resolveApproval` 与 WS `wsResolve`）的 `requestId` 必须按
+      `json.RawMessage` 接再归一——写成 `string` 字段时，前端回传数字 `0` 会解码失败报
+      400「请求体非法」（症状：点允许/拒绝/提交回答都报这个错）；
+    - 前端 `if (!pa?.requestId) return state` 是**错的**（`0` 是假值）：首条审批的实时事件被丢，
+      界面不自动弹审批，要等发消息后 HTTP 响应带回 snapshot 才出现。取键统一走
+      `approvalKey()`（`transport/types.ts`），`PendingApproval.requestId` 类型是 `string | number`；
+    - 按钮按 params 里的 `availableDecisions` 裁剪（0.180.0 实测会带，schema 里没有）：命令审批
+      给的是 `["accept", {"acceptWithExecpolicyAmendment":{…}}, "cancel"]`——**没有**
+      `acceptForSession` 与 `decline`，不裁就会多出 codex 不认的按钮。字段缺失时（老版本）退回全给；
+    - 回归测试：`thread/events_test.go`（`TestApprovalNumericRequestID` /
+      `TestApprovalKeyNormalizesStringAndNumber` / `TestServerRequestResolvedNumericID`）、
+      `gateway/gateway_test.go`（`TestDecodeResolveRequestAcceptsNumericRequestID`）、
+      `frontend/src/store/threadState.test.ts`（数字 requestId 接住与去重）、
+      `frontend/src/lib/approval.test.ts`（availableDecisions 裁剪）。
+
 ## 4. 飞牛与双通道约定
 
 1. **uid 只认 `unix` 通道的 `X-Trim-Userid`**：`ChannelHandler(ChannelUnix, base)` 包装的请求才允许读这个头；

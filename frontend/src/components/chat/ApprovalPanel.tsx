@@ -8,7 +8,7 @@
 //
 // 模型提问（item/tool/requestUserInput）**不在这里**：见 AskPanel（它不是审批）。
 import { useState } from "react";
-import type { PendingApproval } from "../../transport/types";
+import { approvalKey, type PendingApproval } from "../../transport/types";
 import { approvalOptions, approvalView, type ApprovalOption } from "../../lib/approval";
 import { IconAlert, IconShield, IconSpark } from "../common/Icons";
 
@@ -31,7 +31,7 @@ export function ApprovalPanel({
   const resolve = async (o: ApprovalOption) => {
     setBusy(true);
     try {
-      await onResolve(approval.requestId, o.result);
+      await onResolve(approvalKey(approval.requestId), o.result);
     } finally {
       setBusy(false);
     }

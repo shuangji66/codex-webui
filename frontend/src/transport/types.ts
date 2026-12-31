@@ -61,7 +61,12 @@ export interface Turn {
 }
 
 export interface PendingApproval {
-  requestId: string;
+  /**
+   * JSON-RPC 的 id。**codex 发来的通常是数字**（实测 `{"id":0,"method":"item/...requestApproval"}`），
+   * 也可能是字符串（RequestId schema 是 `string | int64`）。后端归一后以字符串下发，
+   * 但 snapshot 里的原始值仍可能是数字——用 `approvalKey()` 取键，不要直接当 string 用。
+   */
+  requestId: string | number;
   method: string;
   params: Record<string, unknown>;
   threadId?: string;
@@ -328,4 +333,17 @@ export interface McpAuthStatus {
   success: boolean;
   error?: string;
   name?: string;
+}
+
+/**
+ * 待处理请求的键（审批 / 提问的 requestId 归一）。
+ *
+ * codex 服务端请求的 `id` 是 JSON-RPC id，**实测是数字**（0、1…），也可能是字符串；
+ * 后端按 `thread.ApprovalKey` 归一成字符串下发，但历史 snapshot / 旧服务端可能还是数字。
+ * 前端一律过这里：`String(0)` → `"0"`，否则 `0` 会被 `if (!requestId)` 当假值丢掉
+ * （症状：审批不自动显示，发条消息带回 snapshot 才出现）。
+ */
+export function approvalKey(id: string | number | null | undefined): string {
+  if (id === null || id === undefined) return "";
+  return String(id);
 }

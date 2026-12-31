@@ -1,4 +1,4 @@
-import type { Item, PendingApproval, Snapshot, Turn } from "../transport/types";
+import { approvalKey, type Item, type PendingApproval, type Snapshot, type Turn } from "../transport/types";
 
 // 线程实时状态：turns 保持后端的顺序与结构，delta 直接叠加在对应 item 的 raw 上。
 export interface ThreadState {
@@ -177,17 +177,18 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
 
     case "approval/request": {
       const pa = data as PendingApproval;
-      if (!pa?.requestId) return state;
-      if (state.pending.some((p) => p.requestId === pa.requestId)) return state;
+      // requestId 可能是数字 0（codex 服务端请求的 id 实测就是 0 起）——不能写 `if (!pa?.requestId)`，
+      // 那会把首条审批当假值丢掉：审批不自动显示，发条消息带回 snapshot 才出现。
+      if (approvalKey(pa?.requestId) === "") return state;
+      if (state.pending.some((p) => approvalKey(p.requestId) === approvalKey(pa.requestId))) return state;
       return { snapshot: state.snapshot, pending: [...state.pending, pa] };
     }
 
     case "approval/resolved": {
-      const reqId = d.requestId;
-      const key = typeof reqId === "string" ? reqId : String(reqId ?? "");
+      const key = approvalKey(d.requestId as string | number | undefined);
       return {
         snapshot: state.snapshot,
-        pending: state.pending.filter((p) => p.requestId !== key && String(p.requestId) !== key),
+        pending: state.pending.filter((p) => approvalKey(p.requestId) !== key),
       };
     }
 
