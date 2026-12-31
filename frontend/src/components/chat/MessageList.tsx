@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { PendingApproval, Snapshot, Turn } from "../../transport/types";
+import type { Snapshot, Turn } from "../../transport/types";
 import { ItemCard } from "./ItemCard";
-import { ApprovalCard } from "./ApprovalCard";
 import { ProcessGroup, TurnCollapse } from "./ProcessGroup";
 import { fileChangeView } from "../../lib/items";
 import { IconChevronDown } from "../common/Icons";
@@ -28,15 +27,7 @@ import { useCollapseTiming, useFoldedReplies, useProcessView } from "../../lib/v
 //     点那一行才按档位把思考与工具调用还原回原位；
 //   - **收起后的回复**：`all` 保留阶段回复（过渡正文），`final` 只留最后一条回答，
 //     过渡正文随过程一起隐藏（只对收起的轮次生效，点开即回来）。
-export function MessageList({
-  snapshot,
-  pending,
-  onResolve,
-}: {
-  snapshot: Snapshot;
-  pending: PendingApproval[];
-  onResolve: (requestId: string, result: unknown) => Promise<void>;
-}) {
+export function MessageList({ snapshot }: { snapshot: Snapshot }) {
   const scroller = useRef<HTMLDivElement>(null);
   /** 滚动内容的外层：它的高度变化（展开折叠块、图片加载）触发贴底跟随。 */
   const content = useRef<HTMLDivElement>(null);
@@ -212,10 +203,6 @@ export function MessageList({
           {snapshot.plan && snapshot.plan.plan && snapshot.plan.plan.length > 0 && (
             <PlanChecklist plan={snapshot.plan.plan} explanation={snapshot.plan.explanation} />
           )}
-
-          {pending.map((pa) => (
-            <ApprovalCard key={pa.requestId} approval={pa} onResolve={onResolve} />
-          ))}
 
           {snapshot.diff && (
             <details className="mt-4 rounded-xl border border-line bg-panel">

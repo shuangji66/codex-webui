@@ -29,6 +29,7 @@ import { useRuntimeRegistryStore } from "./useRuntimeRegistryStore";
 import { useMcpStore } from "./useMcpStore";
 import { wsUrl } from "../lib/runtime";
 import { setFnosAppName } from "../lib/fnos";
+import { clearAskProgress } from "../lib/askDrafts";
 import { pickUsableCwd } from "../lib/fsBrowse";
 import { cleanPath, workspaceFor } from "../lib/workspaces";
 import { adoptDraftRightTabsScope, dropRightTabsScope } from "../lib/rightTabs";
@@ -752,6 +753,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         const data = msg.data;
         set((s) => {
           const next: Partial<AppState> = { byThread: applyPatchToThread(s.byThread, tid, kind, data) };
+          // 提问被答掉（本端提交 / 另一台设备答掉 / codex 自己收尾）：清掉本地草稿。
+          if (kind === "approval/resolved") {
+            const rid = ((data ?? {}) as { requestId?: unknown }).requestId;
+            if (typeof rid === "string" || typeof rid === "number") clearAskProgress(String(rid));
+          }
           // 「完成未看」绿点：一轮在**不是当前打开**的对话里跑完时置位；新一轮开始即清。
           // 正在看的对话结果就在眼前，挂绿点只会让人以为漏了什么。
           if (kind === "turn/completed" || kind === "turn/started") {

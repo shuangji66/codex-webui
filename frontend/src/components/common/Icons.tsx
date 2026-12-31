@@ -351,3 +351,11 @@ export const IconPaste = (p: IconProps) =>
       <path d="M9 4V2.8h6V4" />
     </>
   ));
+/** 对话气泡：模型提问卡的头部图标（对齐 ccweb 的 IconChat）。 */
+export const IconChat = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M20 12a7.5 7.5 0 0 1-11 6.6L4 20l1.4-4.4A7.5 7.5 0 1 1 20 12z" />
+      <path d="M8.5 11h7M8.5 14h4.5" />
+    </>
+  ));

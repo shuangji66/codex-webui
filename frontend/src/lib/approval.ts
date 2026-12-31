@@ -6,6 +6,10 @@ export interface ApprovalOption {
   hint?: string;
   result: unknown;
   style: "primary" | "normal" | "danger";
+  /** 「本会话都允许」这类省掉后续审批的选项：天蓝底，与普通描边区分（对齐 ccweb）。 */
+  soft?: boolean;
+  /** 归到右侧的「拒绝」组：与允许组隔开，避免误点（对齐 ccweb 把 Deny 靠右的做法）。 */
+  deny?: boolean;
 }
 
 /** 按审批 method 给出可点选项（后端只负责透传 result 回包）。 */
@@ -14,7 +18,7 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
     case "item/commandExecution/requestApproval": {
       const opts: ApprovalOption[] = [
         { label: "允许一次", result: { decision: "accept" }, style: "primary" },
-        { label: "本会话都允许", hint: "后续同类命令不再询问", result: { decision: "acceptForSession" }, style: "normal" },
+        { label: "本会话都允许", hint: "后续同类命令不再询问", result: { decision: "acceptForSession" }, style: "normal", soft: true },
       ];
       if (pa.params.proposedExecpolicyAmendment) {
         opts.push({
@@ -31,8 +35,8 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
         });
       }
       opts.push(
-        { label: "拒绝", hint: "命令不执行，继续对话", result: { decision: "decline" }, style: "normal" },
-        { label: "拒绝并中断", hint: "终止本轮", result: { decision: "cancel" }, style: "danger" },
+        { label: "拒绝", hint: "命令不执行，继续对话", result: { decision: "decline" }, style: "normal", deny: true },
+        { label: "拒绝并中断", hint: "终止本轮", result: { decision: "cancel" }, style: "danger", deny: true },
       );
       return opts;
     }
@@ -40,9 +44,9 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
     case "item/fileChange/requestApproval":
       return [
         { label: "允许修改", result: { decision: "accept" }, style: "primary" },
-        { label: "本会话都允许", result: { decision: "acceptForSession" }, style: "normal" },
-        { label: "拒绝", result: { decision: "decline" }, style: "normal" },
-        { label: "拒绝并中断", result: { decision: "cancel" }, style: "danger" },
+        { label: "本会话都允许", result: { decision: "acceptForSession" }, style: "normal", soft: true },
+        { label: "拒绝", result: { decision: "decline" }, style: "normal", deny: true },
+        { label: "拒绝并中断", result: { decision: "cancel" }, style: "danger", deny: true },
       ];
 
     case "item/permissions/requestApproval":
@@ -57,13 +61,30 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
           label: "本会话允许",
           result: { permissions: pa.params.permissions ?? {}, scope: "session" },
           style: "normal",
+          soft: true,
         },
         {
           label: "拒绝",
           // 空权限 = 不授予任何额外权限（codex 按空 GrantedPermissionProfile 继续）。
           result: { permissions: {}, scope: "turn" },
           style: "danger",
+          deny: true,
         },
+      ];
+
+    case "mcpServer/elicitation/request":
+      // MCP 表单/URL 征询：协议要求回 `{action, content}`；本应用不收表单内容，
+      // 只给「拒绝 / 取消」两条路——不给按钮的话这张卡会永远挂在那里没法收尾。
+      return [
+        { label: "拒绝", result: { action: "decline" }, style: "normal", deny: true },
+        { label: "取消", result: { action: "cancel" }, style: "danger", deny: true },
+      ];
+
+    case "item/tool/requestUserInput":
+      // 正常路径走 AskPanel（按题目渲染）。只有题目解析不出来（老版本 / 载荷坏了）才
+      // 回落到审批卡，这时至少给一条收尾的路：空 answers = 模型按自己的判断继续。
+      return [
+        { label: "不回答", hint: "回空答案，模型按自己的判断继续", result: { answers: {} }, style: "normal", deny: true },
       ];
 
     default:
@@ -71,11 +92,13 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
   }
 }
 
-/** 审批卡片的展示文本（标题 + 详情行 + 附加代码块）。 */
+/** 审批卡片的展示文本（标题 + 命令块 + 详情行 + 附加代码块）。 */
 export interface ApprovalView {
   kindLabel: string;
   title: string;
-  detail: Array<{ label: string; value: string }>;
+  /** 需要按终端配色单独展示的命令（commandExecution 才有）。 */
+  command?: string;
+  detail: Array<{ label: string; value: string; mono?: boolean }>;
   body: string;
 }
 
@@ -84,16 +107,35 @@ export function approvalView(pa: PendingApproval): ApprovalView {
   switch (pa.method) {
     case "item/commandExecution/requestApproval": {
       const network = p.networkApprovalContext as { host?: string; protocol?: string } | null | undefined;
+      const command = str(p.command);
+      const kind = str(p.kind);
+      const amendments = Array.isArray(p.proposedNetworkPolicyAmendments)
+        ? (p.proposedNetworkPolicyAmendments as Array<{ action?: string; host?: string }>)
+        : [];
+      const execRule = Array.isArray(p.proposedExecpolicyAmendment)
+        ? (p.proposedExecpolicyAmendment as unknown[]).map((x) => str(x)).filter(Boolean).join(" ")
+        : "";
       return {
-        kindLabel: "命令审批",
-        title: str(p.command) || "(未给出命令)",
+        kindLabel:
+          kind === "writeStdin"
+            ? "终端输入审批"
+            : kind === "humanCommand"
+              ? "人工确认"
+              : "命令执行审批",
+        title: command || "(未给出命令)",
+        command,
         detail: [
-          ...(str(p.cwd) ? [{ label: "目录", value: str(p.cwd) }] : []),
+          ...(str(p.cwd) ? [{ label: "目录", value: str(p.cwd), mono: true }] : []),
           ...(str(p.reason) ? [{ label: "原因", value: str(p.reason) }] : []),
-          ...(str(p.kind) && p.kind !== "command" ? [{ label: "类型", value: str(p.kind) }] : []),
           ...(network
-            ? [{ label: "网络", value: `${network.protocol || ""}://${network.host || ""}` }]
+            ? [{ label: "网络", value: `${network.protocol || ""}://${network.host || ""}`, mono: true }]
             : []),
+          ...amendments.map((a) => ({
+            label: "网络规则",
+            value: `${str(a.action)} ${str(a.host)}`,
+            mono: true,
+          })),
+          ...(execRule ? [{ label: "建议规则", value: execRule, mono: true }] : []),
         ],
         body: "",
       };
@@ -104,7 +146,7 @@ export function approvalView(pa: PendingApproval): ApprovalView {
         kindLabel: "文件修改审批",
         title: "请求修改文件",
         detail: [
-          ...(str(p.grantRoot) ? [{ label: "写入根目录", value: str(p.grantRoot) }] : []),
+          ...(str(p.grantRoot) ? [{ label: "写入根目录", value: str(p.grantRoot), mono: true }] : []),
           ...(str(p.reason) ? [{ label: "原因", value: str(p.reason) }] : []),
         ],
         body: "",
@@ -117,14 +159,38 @@ export function approvalView(pa: PendingApproval): ApprovalView {
         kindLabel: "权限升档",
         title: "请求提升沙箱权限",
         detail: [
-          ...(str(p.cwd) ? [{ label: "目录", value: str(p.cwd) }] : []),
+          ...(str(p.cwd) ? [{ label: "目录", value: str(p.cwd), mono: true }] : []),
           ...(str(p.reason) ? [{ label: "原因", value: str(p.reason) }] : []),
-          ...fsEntries.map((e) => ({ label: e.access, value: e.path })),
+          ...fsEntries.map((e) => ({ label: e.access, value: e.path, mono: true })),
           ...(perms?.network?.enabled ? [{ label: "网络", value: "请求开启网络访问" }] : []),
         ],
         body: prettyJSON(p.permissions),
       };
     }
+
+    case "mcpServer/elicitation/request": {
+      const mode = str(p.mode);
+      const server = str(p.serverName);
+      return {
+        kindLabel: "MCP 征询",
+        title: server ? `${server} 请求输入` : "MCP 服务请求输入",
+        detail: [
+          ...(str(p.message) ? [{ label: "说明", value: str(p.message) }] : []),
+          ...(mode ? [{ label: "模式", value: mode }] : []),
+          ...(str(p.url) ? [{ label: "链接", value: str(p.url), mono: true }] : []),
+        ],
+        body: "",
+      };
+    }
+
+    case "item/tool/requestUserInput":
+      // 只会在题目解析失败时走到这里（正常路径是 AskPanel）。
+      return {
+        kindLabel: "模型提问（无法解析）",
+        title: "模型发来了一条提问，但载荷结构解析不出来",
+        detail: [],
+        body: prettyJSON(p),
+      };
 
     default:
       return {
@@ -134,6 +200,13 @@ export function approvalView(pa: PendingApproval): ApprovalView {
         body: prettyJSON(p),
       };
   }
+}
+
+/** 模型提问（requestUserInput）的 method 名：走独立的提问卡，不走审批卡。 */
+export const ASK_METHOD = "item/tool/requestUserInput";
+
+export function isAskRequest(pa: PendingApproval): boolean {
+  return pa.method === ASK_METHOD;
 }
 
 function extractFSEntries(fs: unknown): Array<{ access: string; path: string }> {
@@ -147,8 +220,12 @@ function extractFSEntries(fs: unknown): Array<{ access: string; path: string }> 
       const p = o.path;
       let pathStr = "";
       if (p && typeof p === "object") {
-        const po = p as { path?: string; pattern?: string; value?: unknown };
-        pathStr = str(po.path) || str(po.pattern) || prettyJSON(po.value);
+        const po = p as { path?: string; pattern?: string; value?: unknown; kind?: string };
+        pathStr =
+          str(po.path) ||
+          str(po.pattern) ||
+          (str(po.kind) ? `(${str(po.kind)})` : "") ||
+          prettyJSON(po.value);
       } else {
         pathStr = str(p);
       }
