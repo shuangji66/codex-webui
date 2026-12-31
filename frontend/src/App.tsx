@@ -14,6 +14,18 @@ import { BrandMark } from "./components/common/Icons";
 import { SystemDialogs } from "./components/common/SystemDialogs";
 import { apiGet } from "./lib/api";
 import { useSidebarCollapsed, setSidebarCollapsed } from "./lib/sidebarCollapsed";
+import {
+  RIGHTBAR_DEFAULT,
+  RIGHTBAR_MAX,
+  RIGHTBAR_MIN,
+  SIDEBAR_DEFAULT,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
+  chatContentWidth,
+  computeColumns,
+} from "./lib/columns";
+import { setLeftWidth, setRightWidth, useLeftWidth, useRightWidth } from "./lib/panelWidths";
+import { DragHandle, useElementWidth } from "./components/layout/DragHandle";
 
 export function App() {
   const needsLogin = useAppStore((s) => s.needsLogin);
@@ -21,16 +33,31 @@ export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const view = useAppStore((s) => s.view);
   const sidebarCollapsed = useSidebarCollapsed();
+  const rightOpen = useAppStore((s) => s.rightOpen);
+  const leftWidth = useLeftWidth();
+  const rightWidth = useRightWidth();
+  const [viewport, setViewport] = useState(() => window.innerWidth);
 
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>("general");
   // 没有托管 codex 且 PATH 也没有时提示一次（可去部署页一键安装）。
   const [showDeployHint, setShowDeployHint] = useState(false);
+  // 对话区实际宽度由容器自己量（窄屏时左栏是抽屉、宽度不由 columns 决定），
+  // 量出来再按 dsh 的比例算出正文列宽，消息区与输入框共用这一份。
+  // **必须在提前 return 之前调**：hook 数量在登录态 / 加载态之间必须一致。
+  const [centerRef, centerWidth] = useElementWidth<HTMLDivElement>();
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 视口宽度是响应式的：窗口缩小时右栏要自己跟着变窄 / 让位，不能等用户拖一下才被夹住。
+  useEffect(() => {
+    const onResize = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   // 检查 codex 部署状态：未安装任何版本时给顶部引导横幅（只在首次挂载查一次）。
   useEffect(() => {
@@ -58,10 +85,13 @@ export function App() {
     );
   }
 
+  const columns = computeColumns(viewport, sidebarCollapsed ? 0 : leftWidth, rightOpen && view === "chat" ? rightWidth : 0);
+  const chatWidth = chatContentWidth(centerWidth);
+
   return (
-    <div className="no-pulse flex h-full overflow-hidden bg-canvas text-ink">
-      {/* 桌面左侧栏（280px，可收起成 64px 图标栏） */}
-      <div className="hidden h-full md:block">
+    <div className="no-pulse relative flex h-full overflow-hidden bg-canvas text-ink">
+      {/* 桌面左侧栏：宽度由用户拖动决定（264–420，默认 280），可收起成 64px 图标栏 */}
+      <div className="hidden h-full shrink-0 md:block" style={{ width: columns.sidebar }}>
         <LeftSidebar
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
@@ -91,12 +121,15 @@ export function App() {
       )}
 
       {/* 主区 */}
-      <main className="relative flex min-w-0 flex-1 flex-col">
+      <main ref={centerRef} className="relative flex min-w-0 flex-1 flex-col">
         <TopBar onOpenMobileSidebar={() => setMobileSidebar(true)} />
         <ErrorBanner />
         {showDeployHint && <DeployHintBanner onOpen={() => openSettings("deploy")} onClose={() => setShowDeployHint(false)} />}
 
-        <div className="flex min-h-0 flex-1">
+        <div
+          className="flex min-h-0 flex-1"
+          style={{ "--chat-content-width": `${chatWidth}px` } as React.CSSProperties}
+        >
           <div className="flex min-w-0 flex-1 flex-col">
             {view === "chat" && <ChatView />}
             {view === "models" && (
@@ -125,8 +158,42 @@ export function App() {
       </main>
 
       {/* 右侧栏是整高的常驻停靠区（与 ccweb 一致）：放在 main 外面，从窗口顶端到
-          底端，不被 TopBar 压住、也不随 TopBar 缩窄。 */}
-      <RightSidebarDesktop />
+          底端，不被 TopBar 压住、也不随 TopBar 缩窄。宽度由 columns 解算：
+          空间不够时先收窄、再整个让位（对话区保住 CENTER_MIN）。
+          **显隐只看 `columns.rightbar`**，不再叠 `lg:block`：CSS 断点与 DOCK_MIN
+          差 24px，会在 1000–1023px 之间留下一条没有面板的孤立拖动条。 */}
+      <RightSidebarDesktop width={columns.rightbar} />
+
+      {/* 两条分栏拖动条：跨在分栏线上（外 4px / 内 4px），绝对定位在根容器上，
+          与 dsh 的 DragHandle 同一做法——侧栏自己 overflow-hidden，线画在里面会被裁掉。 */}
+      {!sidebarCollapsed && viewport >= 768 && (
+        <DragHandle
+          side="left"
+          className="absolute inset-y-0 z-30 hidden w-2 -translate-x-1/2 md:block"
+          style={{ left: columns.sidebar }}
+          width={columns.sidebar}
+          baseWidth={columns.sidebar}
+          min={SIDEBAR_MIN}
+          max={SIDEBAR_MAX}
+          label="调整左侧栏宽度"
+          onDrag={(px) => setLeftWidth(px)}
+          onReset={() => setLeftWidth(SIDEBAR_DEFAULT)}
+        />
+      )}
+      {columns.rightbar > 0 && (
+        <DragHandle
+          side="right"
+          className="absolute inset-y-0 z-30 w-2 -translate-x-1/2"
+          style={{ left: viewport - columns.rightbar }}
+          width={columns.rightbar}
+          baseWidth={columns.rightbar}
+          min={RIGHTBAR_MIN}
+          max={RIGHTBAR_MAX}
+          label="调整右侧栏宽度"
+          onDrag={(px) => setRightWidth(px)}
+          onReset={() => setRightWidth(RIGHTBAR_DEFAULT)}
+        />
+      )}
 
       <SettingsDrawer
         open={settingsOpen}
@@ -144,12 +211,12 @@ function FeaturePageShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function RightSidebarDesktop() {
+function RightSidebarDesktop({ width }: { width: number }) {
   const rightOpen = useAppStore((s) => s.rightOpen);
   const view = useAppStore((s) => s.view);
-  if (!rightOpen || view !== "chat") return null;
+  if (!rightOpen || view !== "chat" || width <= 0) return null;
   return (
-    <div className="hidden h-full shrink-0 lg:block">
+    <div className="hidden h-full shrink-0 md:block" style={{ width }}>
       <RightSidebar />
     </div>
   );
@@ -218,10 +285,11 @@ function ChatView() {
 }
 
 // 新对话页（对齐 ccweb / dsh）：整页垂直居中，品牌 + 标题 + 居中的输入框。
+// 输入框宽度与对话正文列共用 `--chat-content-width`，落地成真实会话后中轴不跳。
 function NewChatView() {
   return (
     <div className="thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-6 pt-6 md:px-6">
-      <div className="mx-auto my-auto w-full max-w-3xl">
+      <div className="mx-auto my-auto w-full min-w-0 max-w-[var(--chat-content-width,820px)]">
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
           <div className="flex items-center justify-center gap-2.5">
             <BrandMark size={34} />

@@ -514,7 +514,7 @@ export function LeftSidebar({
   const viewOptsActive = viewOpts.group !== "workspace" || viewOpts.sort !== "recent" || viewOpts.archive !== "hide";
 
   return (
-    <aside className="flex h-full w-[280px] shrink-0 flex-col border-r border-line bg-panel">
+    <aside className="flex h-full w-full shrink-0 flex-col border-r border-line bg-panel">
       {/* 顶栏 56px（对齐 ccweb h-14），不画分隔线 */}
       <div className="flex h-14 shrink-0 items-center gap-2 px-3">
         <div className="flex min-w-0 items-center gap-2">
