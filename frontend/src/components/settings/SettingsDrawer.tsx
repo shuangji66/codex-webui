@@ -399,100 +399,79 @@ function ProcessDisplaySection() {
   );
 }
 
-// ---- CLI：codex 二进制路径、CODEX_HOME、路径围栏 ----
+// ---- CLI：联网搜索开关（写 config.toml 的 web_search：开启固定 "live"，关闭 "disabled"） ----
 
 function CliPane() {
-  const [st, setSt] = useState<Settings | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [binAtOpen, setBinAtOpen] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [savedOn, setSavedOn] = useState(false);
+  const [on, setOn] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    apiGet<Settings>("/api/settings").then((s) => {
-      setSt(s);
-      setBinAtOpen(s.codexBinary || "");
-    }).catch(() => {});
+    apiGet<{ enabled: boolean }>("/api/settings/web-search")
+      .then((r) => {
+        setSavedOn(r.enabled);
+        setOn(r.enabled);
+        setLoaded(true);
+      })
+      .catch((e) => setError((e as Error).message));
   }, []);
 
-  const save = async () => {
-    if (!st) return;
-    // 只发 CLI 页管的字段（局部更新）：整份回发会连「端口访问」一起带上。
-    await apiPost("/api/settings", {
-      codexBinary: st.codexBinary || "",
-      codexHome: st.codexHome || "",
-      defaultCwd: st.defaultCwd || "",
-      allowedRoots: st.allowedRoots || [],
-    });
-    // 二进制路径属于进程启动参数：保存后直接重启 app-server 生效。
-    const binChanged = binAtOpen !== (st.codexBinary || "");
-    if (binChanged) {
-      setBinAtOpen(st.codexBinary || "");
-      await apiPost("/api/codex/apply-path");
-    }
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
-  };
+  const dirty = loaded && on !== savedOn;
 
-  if (!st) return null;
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    setSavedNote(null);
+    try {
+      const res = await apiPost<{ enabled: boolean }>("/api/settings/web-search", { enabled: on });
+      setSavedOn(res.enabled);
+      setOn(res.enabled);
+      setSavedNote("已保存，立即生效");
+      setTimeout(() => setSavedNote(null), 2500);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <SettingsPage
       title="CLI"
-      desc="codex 二进制的启动方式。使用「部署」页按版本管理时，这里的路径留空即可。"
-      status={
-        <Button variant="primary" size="sm" onClick={() => void save()}>
-          保存
-        </Button>
-      }
+      desc="codex 的全局运行选项。二进制版本请在「部署」页管理，工作目录与目录授权请在「目录」页管理。"
     >
-      {saved && <p className="text-[11.5px] text-ok">已保存。已保存。二进制路径变更已自动重启 codex app-server 生效。</p>}
-      <Section title="二进制与环境">
+      <Section title="联网搜索">
         <SettingRows>
           <SettingRow
-            title="codex 二进制路径"
-            desc="留空 = 优先用「部署」页托管的生效版本，其次 PATH 上的 codex。保存时自动重启 codex app-server。"
+            title="联网搜索"
+            desc="开启后 codex 以实时搜索模式（web_search = live）联网检索网页；关闭则禁用联网搜索（web_search = disabled）。写入用户配置 config.toml，保存后立即生效。"
           >
-            <input
-              value={st.codexBinary || ""}
-              onChange={(e) => setSt({ ...st, codexBinary: e.target.value })}
-              placeholder="留空自动选择（推荐）"
-              className={`${SETTINGS_INPUT} h-8 w-64 mono`}
-            />
-          </SettingRow>
-          <SettingRow title="CODEX_HOME" desc="codex 的配置与会话目录；留空继承进程环境。">
-            <input
-              value={st.codexHome || ""}
-              onChange={(e) => setSt({ ...st, codexHome: e.target.value })}
-              placeholder="例如 ~/.codex"
-              className={`${SETTINGS_INPUT} h-8 w-64 mono`}
-            />
-          </SettingRow>
-          <SettingRow title="默认工作目录 (cwd)" desc="留空 = 当前工作区（「目录」页设置）。">
-            <input
-              value={st.defaultCwd || ""}
-              onChange={(e) => setSt({ ...st, defaultCwd: e.target.value })}
-              className={`${SETTINGS_INPUT} h-8 w-64 mono`}
-            />
+            <Switch checked={on} onChange={setOn} disabled={!loaded || saving} label="联网搜索" />
           </SettingRow>
         </SettingRows>
       </Section>
 
-      <Section title="路径围栏" desc="限制文件浏览器与 Git 面板能访问的根目录；会话 cwd 不受这里限制。">
-        <textarea
-          rows={4}
-          value={(st.allowedRoots || []).join("\n")}
-          onChange={(e) =>
-            setSt({
-              ...st,
-              allowedRoots: e.target.value
-                .split("\n")
-                .map((x) => x.trim())
-                .filter(Boolean),
-            })
-          }
-          placeholder="每行一个绝对路径；留空不限制"
-          className={`${SETTINGS_INPUT} w-full mono`}
-        />
-      </Section>
+      <div className="flex items-center gap-3 border-t border-line pt-4">
+        {savedNote && <span className="text-[11px] text-ok">{savedNote}</span>}
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => void save()}
+          disabled={saving || !dirty}
+          className="ml-auto"
+        >
+          <IconCheck size={14} />
+          {saving ? "保存中…" : "保存"}
+        </Button>
+      </div>
+      {error && (
+        <p className="break-words rounded-lg bg-danger/[0.07] px-3 py-2 text-[11px] leading-relaxed text-danger">
+          {error}
+        </p>
+      )}
     </SettingsPage>
   );
 }

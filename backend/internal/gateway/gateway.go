@@ -201,6 +201,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/runtimes/builtin", s.authed(s.handleBuiltinRuntimeRemove))
 	s.mux.HandleFunc("/api/settings", s.handleSettings)
 	s.mux.HandleFunc("/api/settings/proxy", s.handleApplyProxy)
+	s.mux.HandleFunc("/api/settings/web-search", s.authed(s.handleWebSearchSettings))
 	s.mux.HandleFunc("/api/history", s.handleHistory)
 	s.mux.HandleFunc("/ws", s.handleWS)
 	s.mux.HandleFunc("/", s.handleSPA)
