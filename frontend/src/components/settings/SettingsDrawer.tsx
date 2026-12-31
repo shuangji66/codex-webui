@@ -432,7 +432,7 @@ function AccessPane() {
       setPort(String(s.tcpPort ?? TCP_PORT_DEFAULT));
       setTTL(clampLoginTTL(s.loginTtlHours ?? LOGIN_TTL_DEFAULT));
     } catch {
-      // 读不到设置：页面照常显示入口通道，保存会报错
+      // 读不到设置：页面照常显示，保存会报错
     }
   }, []);
 
@@ -516,24 +516,6 @@ function AccessPane() {
           </span>
         </div>
       )}
-
-      <Section title="入口通道">
-        <div className="space-y-1.5 rounded-xl border border-line bg-panel/50 p-3 text-[12px] leading-relaxed text-ink-2">
-          <div>
-            当前通道：
-            <span className="font-medium text-ink">
-              {info?.channel === "unix"
-                ? "飞牛网关（unix socket）"
-                : info?.channel === "debug"
-                  ? "调试通道（本机回环）"
-                  : "TCP 直连"}
-            </span>
-          </div>
-          <p className="text-[11.5px] text-muted">
-            unix 通道由飞牛网关验登录态，本服务免访问密码；TCP 通道若设置访问密码需登录后使用。
-          </p>
-        </div>
-      </Section>
 
       <Section title="端口访问">
         <SettingRows>
