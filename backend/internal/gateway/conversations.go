@@ -154,6 +154,36 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 		_ = s.deps.Conversations.Update(id, func(r *conversation.Record) { r.Title = body.Title })
 		rec, _ = s.deps.Conversations.Get(id)
 		writeJSON(w, http.StatusOK, map[string]any{"data": rec})
+	case "pin":
+		// 置顶 / 取消置顶：纯列表偏好，不动 thread 也不碰 UpdatedAt。
+		var body struct {
+			Pinned bool `json:"pinned"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
+			return
+		}
+		if err := s.deps.Conversations.SetPinned(id, body.Pinned); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		rec, _ = s.deps.Conversations.Get(id)
+		writeJSON(w, http.StatusOK, map[string]any{"data": rec})
+	case "archive":
+		// 归档 / 取消归档：只改本地列表状态（侧栏按它筛选），不动 codex 侧的 thread。
+		var body struct {
+			Archived bool `json:"archived"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
+			return
+		}
+		if err := s.deps.Conversations.SetArchived(id, body.Archived); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		rec, _ = s.deps.Conversations.Get(id)
+		writeJSON(w, http.StatusOK, map[string]any{"data": rec})
 	case "settings":
 		var body struct {
 			Cwd               *string `json:"cwd"`

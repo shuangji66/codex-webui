@@ -28,6 +28,7 @@ type WorkspacesStore interface {
 	Remove(raw string) error
 	Rename(raw, name string) (workspace.Entry, error)
 	SetCurrent(raw string) error
+	Reorder(paths []string) error
 }
 
 type dirsPayload struct {
@@ -238,6 +239,30 @@ func (s *Server) handleWorkspaceCurrent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "current": body.Path})
+}
+
+// handleWorkspaceOrder 重排工作区白名单（侧栏拖拽 / 菜单上移下移）。
+func (s *Server) handleWorkspaceOrder(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) || s.deps.Workspaces == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权或不可用"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+		return
+	}
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
+		return
+	}
+	if err := s.deps.Workspaces.Reorder(body.Paths); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": s.deps.Workspaces.List(), "current": s.deps.Workspaces.Current()})
 }
 
 func (s *Server) handleWorkspaceRename(w http.ResponseWriter, r *http.Request) {

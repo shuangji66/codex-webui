@@ -114,3 +114,50 @@ func TestOpenKeepsTitledDraft(t *testing.T) {
 		t.Fatal("有标题的草稿不该被当成空草稿清掉")
 	}
 }
+
+// 置顶 / 归档只改列表偏好，不能顺手把 UpdatedAt 推到现在——
+// 取消置顶后那条对话会莫名跑到「最近更新」的最前。
+func TestSetPinnedAndArchivedDoNotTouchUpdatedAt(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "convs.json")
+	s, _ := Open(p)
+	d := s.CreateDraft("标题", Record{Cwd: "/work"})
+	before, _ := s.Get(d.ID)
+
+	if err := s.SetPinned(d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetArchived(d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := s.Get(d.ID)
+	if !after.Pinned || !after.Archived {
+		t.Fatalf("标记没落上: %+v", after)
+	}
+	if after.UpdatedAt != before.UpdatedAt {
+		t.Fatalf("UpdatedAt 不该被改: %d → %d", before.UpdatedAt, after.UpdatedAt)
+	}
+
+	// 重开一次：两个标记都要还在盘上。
+	s2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _ := s2.Get(d.ID)
+	if !reloaded.Pinned || !reloaded.Archived {
+		t.Fatalf("标记没持久化: %+v", reloaded)
+	}
+
+	if err := s.SetPinned(d.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetArchived(d.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	cleared, _ := s.Get(d.ID)
+	if cleared.Pinned || cleared.Archived {
+		t.Fatalf("取消后应清掉: %+v", cleared)
+	}
+	if err := s.SetPinned("missing", true); err == nil {
+		t.Fatal("不存在的 id 应报错")
+	}
+}

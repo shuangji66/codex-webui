@@ -158,3 +158,47 @@ func TestOpenDoesNotRewriteWhenClean(t *testing.T) {
 		t.Fatal("内容未变化时不应重写 workspaces.json")
 	}
 }
+
+// 拖拽排序：只改顺序，不动 Current / LastUsed；未知路径忽略、漏掉的条目补在末尾。
+func TestReorder(t *testing.T) {
+	dir := t.TempDir()
+	a, b, c := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c")
+	for _, p := range []string{a, b, c} {
+		if err := os.Mkdir(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(filepath.Join(dir, "w.json"), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{b, c} {
+		if _, err := s.Add(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetCurrent(a); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Reorder([]string{c, "/not/here", a, c}); err != nil {
+		t.Fatal(err)
+	}
+	got := s.Paths()
+	want := []string{c, a, b} // b 没在请求里 → 补在末尾
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("顺序不对: %v", got)
+	}
+	if s.Current() != a {
+		t.Fatalf("Current 不该被改: %s", s.Current())
+	}
+
+	// 重开一次：顺序持久化。
+	s2, err := Open(filepath.Join(dir, "w.json"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(s2.Paths(), ",") != strings.Join(want, ",") {
+		t.Fatalf("顺序没落盘: %v", s2.Paths())
+	}
+}

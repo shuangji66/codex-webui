@@ -194,6 +194,34 @@ func (s *Store) Update(id string, fn func(*Record)) error {
 	return s.saveLocked()
 }
 
+// SetPinned 置顶 / 取消置顶。
+//
+// 走 Update 会顺手把 UpdatedAt 推到现在，而「置顶」只是列表偏好，不该改写「最近更新」
+// 的顺序（取消置顶后那条对话会莫名其妙跑到最前）——所以单独一个方法，不碰 UpdatedAt。
+func (s *Store) SetPinned(id string, pinned bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.recs[id]
+	if !ok {
+		return errors.New("conversation: 会话不存在")
+	}
+	r.Pinned = pinned
+	return s.saveLocked()
+}
+
+// SetArchived 归档 / 取消归档（本地列表状态：只影响侧栏筛选，不动 codex 侧 thread，
+// 也不碰 UpdatedAt——归档不是一次「活动」）。
+func (s *Store) SetArchived(id string, archived bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.recs[id]
+	if !ok {
+		return errors.New("conversation: 会话不存在")
+	}
+	r.Archived = archived
+	return s.saveLocked()
+}
+
 // Delete 删除本地记录。
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()

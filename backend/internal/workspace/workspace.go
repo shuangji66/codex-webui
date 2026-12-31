@@ -252,6 +252,45 @@ func (s *Store) Remove(raw string) error {
 	})
 }
 
+// Reorder 按 paths 重排工作区白名单（只改顺序，不动 Current 与 LastUsed）。
+//
+// 不在 paths 里的条目（并发新增的、客户端列表过时的）保持原相对顺序追加在末尾：
+// 拖拽只该改顺序，不能因为客户端手里那份列表旧了就把别人的工作区丢掉。
+func (s *Store) Reorder(paths []string) error {
+	return s.mutate(func(f *storedFile) error {
+		if len(f.Workspaces) == 0 {
+			return nil
+		}
+		byPath := make(map[string]storedEntry, len(f.Workspaces))
+		for _, e := range f.Workspaces {
+			byPath[e.Path] = e
+		}
+		seen := make(map[string]bool, len(f.Workspaces))
+		out := make([]storedEntry, 0, len(f.Workspaces))
+		for _, raw := range paths {
+			p := strings.TrimSpace(raw)
+			if p == "" {
+				continue
+			}
+			p = filepath.Clean(p)
+			if seen[p] {
+				continue
+			}
+			if e, ok := byPath[p]; ok {
+				seen[p] = true
+				out = append(out, e)
+			}
+		}
+		for _, e := range f.Workspaces {
+			if !seen[e.Path] {
+				out = append(out, e)
+			}
+		}
+		f.Workspaces = out
+		return nil
+	})
+}
+
 // Rename 只改显示名，不动真实目录路径（路径是授权键）。
 func (s *Store) Rename(raw, name string) (Entry, error) {
 	abs := filepath.Clean(raw)

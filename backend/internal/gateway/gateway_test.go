@@ -13,6 +13,7 @@ import (
 	"codexwebui/backend/internal/conversation"
 	"codexwebui/backend/internal/manager"
 	"codexwebui/backend/internal/settings"
+	"codexwebui/backend/internal/workspace"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -166,3 +167,50 @@ func TestAuthRequiredBlocksUnauthenticated(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// 会话的置顶 / 归档与工作区排序接口：改完要能立刻在列表里读回来。
+func TestConversationPinArchiveAndWorkspaceOrder(t *testing.T) {
+	s := newTestServer(t)
+	dir := t.TempDir()
+	ws1, ws2 := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, p := range []string{ws1, ws2} {
+		if err := os.Mkdir(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := workspace.Open(filepath.Join(dir, "workspaces.json"), ws1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Add(ws2); err != nil {
+		t.Fatal(err)
+	}
+	s.deps.Workspaces = ws
+
+	d := s.deps.Conversations.CreateDraft("标题", conversation.Record{Cwd: ws1})
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := post("/api/conversation/"+d.ID+"/pin", `{"pinned":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("pin 失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/api/conversation/"+d.ID+"/archive", `{"archived":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("archive 失败: %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := s.deps.Conversations.Get(d.ID)
+	if !got.Pinned || !got.Archived {
+		t.Fatalf("标记没生效: %+v", got)
+	}
+
+	if rec := post("/api/workspaces/order", `{"paths":["`+ws2+`","`+ws1+`"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("order 失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if paths := ws.Paths(); len(paths) != 2 || paths[0] != ws2 {
+		t.Fatalf("工作区顺序没变: %v", paths)
+	}
+}
