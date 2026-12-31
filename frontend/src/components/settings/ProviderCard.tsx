@@ -6,7 +6,7 @@ import {
 } from "../../lib/models";
 import type { ModelInfo, ProviderInfo, ProviderModel } from "../../transport/types";
 import { Button } from "../common/Button";
-import { SETTINGS_INPUT, StatusPill } from "../common/Section";
+import { SETTINGS_INPUT } from "../common/Section";
 import { IconChevronDown, IconRefresh, IconSearch, IconTrash } from "../common/Icons";
 import {
   CodexAccountBadge,
@@ -65,14 +65,12 @@ export function ProviderCard({
   saved,
   models,
   isBuiltin,
-  isDefault,
   busy,
   codexAccount,
   onPatch,
   onToggle,
   onSave,
   onSaveModels,
-  onSetDefault,
   onRemove,
   onOpenPicker,
 }: {
@@ -81,7 +79,6 @@ export function ProviderCard({
   /** 内置 OpenAI 卡片展开后展示的 codex 内置模型目录（model/list 的可见项）。 */
   models?: ModelInfo[];
   isBuiltin: boolean;
-  isDefault: boolean;
   busy: boolean;
   /** 内置 OpenAI 卡片展开后展示的账号面板状态（非内置卡片不用传）。 */
   codexAccount?: CodexAccountProps;
@@ -89,7 +86,6 @@ export function ProviderCard({
   onToggle: () => void;
   onSave: () => void;
   onSaveModels: (models: ProviderModel[]) => void;
-  onSetDefault: () => void;
   onRemove: () => void;
   onOpenPicker: () => void;
 }) {
@@ -121,18 +117,12 @@ export function ProviderCard({
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink" title={displayName}>
           {displayName}
         </span>
-        {isDefault && <StatusPill tone="brand">默认</StatusPill>}
         {isBuiltin ? (
           <CodexAccountBadge status={codexAccount?.status ?? null} />
         ) : (
           <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] text-muted">
             {draft.models.length} 个模型
           </span>
-        )}
-        {!isBuiltin && !draft.isNew && !isDefault && (
-          <Button size="sm" variant="ghost" onClick={onSetDefault} disabled={busy}>
-            设为默认
-          </Button>
         )}
         {!isBuiltin && (
           <button
@@ -194,7 +184,6 @@ export function ProviderCard({
                         <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink">
                           {m.displayName || m.id}
                         </span>
-                        {m.isDefault && <StatusPill tone="brand">默认</StatusPill>}
                       </div>
                     ))}
                   </div>

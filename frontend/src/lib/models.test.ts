@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   formatCapacity,
   isCatalogProvider,
+  modelEfforts,
   modelGroups,
   modelsForProvider,
+  normalizeEffort,
   normalizeModel,
   parseCapacity,
   resolveProviderId,
@@ -31,10 +33,9 @@ describe("isCatalogProvider", () => {
 });
 
 describe("resolveProviderId", () => {
-  it("显式 provider 优先，其次默认提供商，最后回落 openai", () => {
-    expect(resolveProviderId("gw", "openai")).toBe("gw");
-    expect(resolveProviderId("", "gw")).toBe("gw");
-    expect(resolveProviderId("", undefined)).toBe("openai");
+  it("空串回落内置 openai（没有「默认提供商」这一层）", () => {
+    expect(resolveProviderId("gw")).toBe("gw");
+    expect(resolveProviderId("")).toBe("openai");
   });
 });
 
@@ -106,5 +107,35 @@ describe("normalizeModel", () => {
     expect(m?.id).toBe("m1");
     expect(m?.reasoningEfforts).toEqual(["low", "high"]);
     expect(normalizeModel({ id: "  " })).toBeNull();
+  });
+});
+
+describe("modelEfforts / normalizeEffort", () => {
+  it("内置模型读 model/list 声明的档位，没声明就是空（不编兜底）", () => {
+    const cat: ModelInfo[] = [
+      {
+        id: "gpt-a",
+        model: "gpt-a",
+        displayName: "",
+        description: "",
+        hidden: false,
+        supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "high", description: "" }],
+      },
+      { id: "gpt-plain", model: "gpt-plain", displayName: "", description: "", hidden: false },
+    ];
+    expect(modelEfforts("openai", "gpt-a", providers, cat)).toEqual(["low", "high"]);
+    expect(modelEfforts("openai", "gpt-plain", providers, cat)).toEqual([]);
+  });
+
+  it("自定义模型读 ProviderModel.reasoningEfforts", () => {
+    const ps: ProviderInfo[] = [{ id: "gw", models: [{ id: "m1", reasoningEfforts: ["low", "max"] }] }];
+    expect(modelEfforts("gw", "m1", ps, catalog)).toEqual(["low", "max"]);
+    expect(modelEfforts("gw", "nope", ps, catalog)).toEqual([]);
+  });
+
+  it("档位不在候选里一律回落「默认」（空串 = 不向 API 声明）", () => {
+    expect(normalizeEffort(["low", "high"], "high")).toBe("high");
+    expect(normalizeEffort(["low", "high"], "max")).toBe("");
+    expect(normalizeEffort([], "high")).toBe("");
   });
 });

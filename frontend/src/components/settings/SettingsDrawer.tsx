@@ -288,8 +288,8 @@ function GeneralPane() {
       <ProcessDisplaySection />
 
       <Section
-        title="新对话默认权限与模型"
-        desc="只作用于新建会话；进行中的会话在输入框工具条单独切换。"
+        title="新对话默认权限"
+        desc="只作用于新建会话；进行中的会话在输入框工具条单独切换。模型与推理等级在输入框工具条里选（那一档同时就是新对话的默认）。"
         actions={saved ? <span className="text-[11px] text-ok">已保存</span> : undefined}
       >
         {st && (
@@ -310,16 +310,6 @@ function GeneralPane() {
                   </option>
                 ))}
               </select>
-            </SettingRow>
-            <SettingRow title="默认模型 id" desc="留空用 codex 默认模型（model/list 的默认项）。">
-              <input
-                defaultValue={st.defaultModel || ""}
-                onBlur={(e) => {
-                  if (e.target.value !== (st.defaultModel || "")) void saveServer({ defaultModel: e.target.value });
-                }}
-                placeholder="例如 gpt-6.3-astra"
-                className={`${SETTINGS_INPUT} h-8 w-44 mono`}
-              />
             </SettingRow>
           </SettingRows>
         )}

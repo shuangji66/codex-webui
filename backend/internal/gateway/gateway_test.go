@@ -92,7 +92,7 @@ func TestCreateDraftConversationIsLocalOnly(t *testing.T) {
 func TestSettingsGetAndPost(t *testing.T) {
 	s := newTestServer(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/settings",
-		bytes.NewBufferString(`{"defaultModel":"gpt-test","defaultSandbox":"read-only"}`))
+		bytes.NewBufferString(`{"selected":{"provider":"gw","model":"gpt-test","effort":"high"},"defaultSandbox":"read-only"}`))
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -106,8 +106,11 @@ func TestSettingsGetAndPost(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.DefaultModel != "gpt-test" || st.DefaultSandbox != "read-only" {
-		t.Fatalf("设置未持久化: %+v", st)
+	if st.Selected.Provider != "gw" || st.Selected.Model != "gpt-test" || st.Selected.Effort != "high" {
+		t.Fatalf("selected 未持久化: %+v", st.Selected)
+	}
+	if st.DefaultSandbox != "read-only" {
+		t.Fatalf("权限设置未持久化: %+v", st)
 	}
 	// 其它字段（局部更新没带的）不能被抹掉。
 	if st.TCPPort != settings.DefaultTCPPort {

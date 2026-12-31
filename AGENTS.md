@@ -292,6 +292,32 @@ frontend/
       是判断「这条命令已转入后台」的依据，`items.ts` 的 `commandView` 读它；
     - `item/commandExecution/terminalInteraction`（模型 `write_stdin` 写了什么）前端在
       `threadState.ts` 记进 `raw.terminalInputs`，命令卡里显示。
+28. **没有「默认模型 / 默认提供商」机制，模型与推理等级对齐 ccweb / dsh 的 `selected`**：
+    - 全局只有一份 `settings.selected`（`{provider, model, effort}`）——它是「**新对话**用哪一档」，
+      不是「当前模型」。没有 `defaultModel` / `defaultProvider` / `defaultEffort` 三项，也没有
+      「设为默认」按钮与 `/api/providers/default`（codex 的 `model_provider` 仍由 codex 自己管，
+      只在删默认提供商时兜底落回 `openai`）；
+    - 前端唯一入口是 `useAppStore.selectModel(provider, model, effort)`（对齐 ccweb 的 `selectModel`、
+      dsh 的 `session.selectModel`）：**已有对话只改它自己的记录**（`conversations.json`），
+      草稿页（还没建 thread 的新对话）改的就是「新对话用哪一档」；两条路都顺手写回全局
+      `selected`——在 A 里选的那一档就是下一张新对话页的默认，而 B/C 读自己的记录不受影响
+      （ccweb 踩过的「切一次模型所有对话都跟着换」）；
+    - **不替用户挑默认模型**：`loadModels` 不写 `draftSettings.model`（旧代码取 `model/list` 的
+      `isDefault` / 第一项塞进去），没选过就是没选过——菜单触发器显示「请选择模型」（没有可用模型时
+      「未添加模型」）；
+    - **推理等级只认模型自己声明的档位**（`lib/models.ts` 的 `modelEfforts`：内置读 `model/list` 的
+      `supportedReasoningEfforts`、自定义读 `ProviderModel.reasoningEfforts`）。模型没声明档位就没有
+      「推理等级」这一项，**不要编一套 `low/medium/high` 兜底**；选中的档位不在候选里一律回落
+      「默认」（空串 = 不向 API 声明，对齐 ccweb 的 `effortFor`）。换模型时沿用当前档位（新模型也
+      支持的话），否则回落默认；
+    - `effort` 的空串是**有效值**（默认档），所以 `Selection` 用普通 string 不用指针；`settings.Patch`
+      的 `selected` 是整份替换（nil = 不改），写入时 `Normalize` 把「有模型没提供商」整份清掉；
+    - 模型 / 推理等级**不进 localStorage**（`PREF_KEY` 只存权限档位四项），否则刷新后本地旧值会盖掉
+      服务端新选的那一份；
+    - 删提供商时 `settings.selected` 指向它要一并清空（否则新对话拿着悬空 provider 去建 thread 会 502）；
+    - 回归测试：`gateway/gateway_test.go`（`TestSettingsGetAndPost`）、
+      `gateway/providers_api_test.go`（`TestProviderSetDefaultEndpointGone`）、
+      `frontend/src/lib/models.test.ts`（`modelEfforts / normalizeEffort`）。
 
 ## 4. 飞牛与双通道约定
 

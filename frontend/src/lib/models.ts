@@ -19,10 +19,13 @@ export function isCatalogProvider(providerId: string): boolean {
   return providerId === "" || providerId === OPENAI_PROVIDER_ID;
 }
 
-// resolveProviderId 把空串解析成当前默认提供商 id（providers 尚未加载时返回空串）。
-export function resolveProviderId(providerId: string, defaultProviderId?: string): string {
-  if (providerId) return providerId;
-  return defaultProviderId || OPENAI_PROVIDER_ID;
+// resolveProviderId 把空串解析成内置提供商 id。
+//
+// **没有「默认提供商」这回事**（对齐 ccweb / dsh）：空串只表示这条对话还没选定过
+// 提供商（老记录、刚建的草稿），界面上按 codex 的内置 openai 展示候选；
+// 真正发出去的 provider 由用户在模型菜单里选一次（那一下写进 settings.selected）。
+export function resolveProviderId(providerId: string): string {
+  return providerId || OPENAI_PROVIDER_ID;
 }
 
 // modelsForProvider 返回某个提供商的可选模型。
@@ -77,6 +80,32 @@ export function modelGroups(
 
 // 推理档位候选项（与 codex 内置目录里的档位同口径，外加 custom 兜底）。
 export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+// modelEfforts 返回某个模型声明的推理档位（**不含**界面自己的「默认」）。
+//
+// 口径对齐 ccweb 的 effortChoices：模型没声明档位就返回空数组——那时菜单里连
+// 「默认」都不该出现，推理等级对它是没有意义的选项。内置模型读 model/list 的
+// supportedReasoningEfforts，自定义模型读 settings.json 里的 ProviderModel。
+export function modelEfforts(
+  providerId: string,
+  modelId: string,
+  providers: ProviderInfo[] | undefined,
+  catalog: ModelInfo[],
+): string[] {
+  if (!modelId) return [];
+  if (isCatalogProvider(providerId)) {
+    const m = catalog.find((x) => x.id === modelId || x.model === modelId);
+    return (m?.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort).filter(Boolean);
+  }
+  const p = providers?.find((x) => x.id === providerId);
+  return p?.models?.find((m) => m.id === modelId)?.reasoningEfforts ?? [];
+}
+
+// normalizeEffort 把选中的档位收敛到模型声明的档位：不支持就回落「默认」（空串 =
+// 不向 API 声明推理等级，与 ccweb 的 effortFor 同一口径）。
+export function normalizeEffort(efforts: string[], effort: string): string {
+  return effort && efforts.includes(effort) ? effort : "";
+}
 
 // parseCapacity 解析上下文窗口输入：支持 128K / 1M（按 1000 进位）与纯数字。
 // 空白返回 undefined（不声明），非法返回 null。

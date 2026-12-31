@@ -3,7 +3,7 @@ import type { SkillInfo, TurnInputItem } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
 import { apiGet, apiUpload } from "../../lib/api";
 import { canPickFnos, fnosInHost, pickFnosFiles } from "../../lib/fnos";
-import { modelsForProvider, resolveProviderId } from "../../lib/models";
+import { modelEfforts, modelsForProvider, normalizeEffort, resolveProviderId } from "../../lib/models";
 import {
   DANGER_CONFIRM,
   isDangerousPreset,
@@ -60,6 +60,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const sendMessage = useAppStore((s) => s.sendMessage);
   const interrupt = useAppStore((s) => s.interrupt);
   const updateConvSettings = useAppStore((s) => s.updateConversationSettings);
+  const selectModel = useAppStore((s) => s.selectModel);
   const setDraftSetting = useAppStore((s) => s.setDraftSetting);
   const setCurrentWorkspace = useAppStore((s) => s.setCurrentWorkspace);
   const loadWorkspaces = useAppStore((s) => s.loadWorkspaces);
@@ -71,10 +72,15 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const ts = conv?.threadId ? byThread[conv.threadId] : null;
   const snapshot = ts?.snapshot;
 
-  const curModel = conv ? conv.model || "" : draftSettings.model;
+  // 已有对话读它自己那份（记录 → thread 报回来的那份），**不是**全局 selected：
+  // 后者只决定新建对话用哪一档（在 A 里换一次模型不该让列表里每条都跟着换）。
+  const curModel = conv ? conv.model || snapshot?.meta.model || "" : draftSettings.model;
   // provider 是 thread 级：已建 thread 的会话不能换（codex resume 会拒），所以只允许草稿换。
-  const curProvider = conv ? conv.modelProvider || "" : draftSettings.modelProvider || "";
-  const providerId = resolveProviderId(curProvider, providers?.defaultProviderId);
+  // 老记录的 modelProvider 可能为空：回落 thread 快照里的那份（thread 自己报的才权威）。
+  const curProvider = conv
+    ? conv.modelProvider || snapshot?.meta.modelProvider || ""
+    : draftSettings.modelProvider || "";
+  const providerId = resolveProviderId(curProvider);
   const providerLocked = Boolean(conv?.threadId);
   const curSandbox =
     snapshot?.meta.sandbox || (conv ? conv.sandbox || "" : draftSettings.sandbox) || "workspace-write";
@@ -97,25 +103,26 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     [providerId, providers, models],
   );
 
-  // 草稿换提供商后，旧模型 id 在新提供商下无效：清成「默认模型」。
+  // 草稿换提供商后，旧模型 id 在新提供商下无效：清成「还没选模型」。
+  //
+  // 候选还没加载出来时（models / providers 在 bootstrap 里晚一步回来）不能清：
+  // 那会把刚读出来的 settings.selected 当成「无效模型」抹掉。
   useEffect(() => {
     if (conv || !curModel) return;
+    if (providerModels.length === 0) return;
     if (providerModels.some((m) => m.id === curModel)) return;
     setDraftSetting("model", "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [providerId, providerModels.length]);
 
-  const currentModelInfo = useMemo(
-    () => models.find((m) => m.id === curModel || m.model === curModel) || null,
-    [models, curModel],
+  // 推理档位只认模型自己声明的那份（对齐 ccweb 的 effortChoices）：
+  // 模型没声明档位就没有「推理等级」这一项，也不编一套 low/medium/high 兜底。
+  const efforts = useMemo(
+    () => modelEfforts(providerId, curModel, providers?.data, models),
+    [providerId, curModel, providers, models],
   );
-
-  const efforts = useMemo(() => {
-    const fromModel = currentModelInfo?.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [];
-    const all = fromModel.length ? fromModel : ["low", "medium", "high"];
-    if (curEffort && !all.includes(curEffort)) all.push(curEffort);
-    return all;
-  }, [currentModelInfo, curEffort]);
+  // 当前档位若不在候选里（换了模型 / 旧记录）一律回落「默认」（空串 = 不声明）。
+  const shownEffort = normalizeEffort(efforts, curEffort);
 
   const turns = snapshot?.turns ?? [];
   const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
@@ -171,18 +178,15 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       setDraftSetting("approvalsReviewer", knobs.approvalsReviewer);
     }
   };
+  // 选模型：同时给出提供商与模型（草稿页可换提供商；已建 thread 的会话锁定）。
+  // 新模型也支持当前档位就沿用它，否则回到「默认」（不声明推理等级）——与 ccweb 同口径。
   const onModel = async (provId: string, modelId: string) => {
-    if (conv) {
-      // 已建 thread 的会话 provider 锁定：只改模型，不碰 provider。
-      await updateConvSettings({ model: modelId });
-      return;
-    }
-    if (provId !== providerId) setDraftSetting("modelProvider", provId);
-    setDraftSetting("model", modelId);
+    const nextEfforts = modelEfforts(provId, modelId, providers?.data, models);
+    const nextEffort = normalizeEffort(nextEfforts, curEffort);
+    await selectModel(provId, modelId, nextEffort);
   };
   const onEffort = async (v: string) => {
-    if (conv) await updateConvSettings({ effort: v });
-    else setDraftSetting("effort", v);
+    await selectModel(providerId, curModel, v);
   };
 
   // Plan 是**逐轮**的：草稿页与已有会话都看 draftSettings.planMode（后端每轮按它发
@@ -425,7 +429,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           providerId={providerId}
           lockProvider={providerLocked}
           curModel={curModel}
-          curEffort={curEffort}
+          curEffort={shownEffort}
           efforts={efforts}
           onPickModel={(pid, mid) => void onModel(pid, mid)}
           onPickEffort={(v) => void onEffort(v)}

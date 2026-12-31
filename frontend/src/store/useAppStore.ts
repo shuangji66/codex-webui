@@ -54,7 +54,11 @@ export interface AppState {
   // 「新对话」草稿态：没有 activeConversationId 且没有预建后端记录时，侧栏仍要在
   // 当前工作区那组的最前摆一行「新对话」（对齐 ccweb 的 newChatDraft）。
   newChatDraft: boolean;
-  // 草稿页的发送参数（未开聊时显示）；工作目录统一取 currentWorkspace
+  // 草稿页的发送参数（未开聊时显示）；工作目录统一取 currentWorkspace。
+  //
+  // model / modelProvider / effort 是「新对话用哪一档」，真源是服务端 settings.selected
+  // （对齐 ccweb / dsh）：在输入框里选一次就写回它，已有对话读各自记录不受影响。
+  // 权限档位在草稿页只改本地（发送时随草稿记录落盘），planMode 逐轮不持久化。
   draftSettings: {
     model: string;
     modelProvider: string;
@@ -68,7 +72,6 @@ export interface AppState {
   };
   // 模型 / 提供商
   models: ModelInfo[];
-  defaultModelId: string | null;
   providers: ProviderListResponse | null;
   // 视图
   view: FeatureView;
@@ -112,6 +115,15 @@ export interface AppState {
   resolveApproval: (requestId: string, result: unknown, error?: string) => Promise<void>;
   updateConversationSettings: (patch: Partial<Conversation>) => Promise<void>;
   setDraftSetting: <K extends keyof AppState["draftSettings"]>(k: K, v: AppState["draftSettings"][K]) => void;
+  /**
+   * 选模型 / 推理等级（对齐 ccweb 的 selectModel、dsh 的 session.selectModel）。
+   *
+   * **模型是逐对话的**：已有对话只改它自己的记录（conversations.json）；草稿页（还没建
+   * thread 的新对话）改的就是「新对话用哪一档」，写回全局 settings.selected。两条路
+   * 都顺手把全局那份更新成这次选择——在 A 里选的那一档就是下一张新对话页的默认，
+   * 而 A/B 各自读自己的记录，不会被一次切换带走（ccweb 踩过的那个 bug）。
+   */
+  selectModel: (providerId: string, modelId: string, effort?: string) => Promise<void>;
   /** 切换当前工作区（新对话页的工作区选择器 / 侧栏工作区行）。 */
   setCurrentWorkspace: (path: string) => Promise<void>;
   /** 添加工作区并设为当前（弹窗选完目录之后调用）。 */
@@ -138,10 +150,18 @@ export interface AppState {
 const ACTIVE_KEY = "codexwebui-active-conv";
 const PREF_KEY = "codexwebui-draft-settings";
 
-function readDraftPrefs() {
+/** 本设备存的草稿偏好：只有权限档位（模型/推理等级的真源是服务端 settings.selected）。 */
+interface DraftPrefs {
+  permissionPreset?: string;
+  sandbox?: string;
+  approvalPolicy?: string;
+  approvalsReviewer?: string;
+}
+
+function readDraftPrefs(): DraftPrefs | null {
   try {
     const raw = localStorage.getItem(PREF_KEY);
-    if (raw) return JSON.parse(raw) as AppState["draftSettings"];
+    if (raw) return JSON.parse(raw) as DraftPrefs;
   } catch {
     // 忽略
   }
@@ -202,7 +222,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   models: [],
-  defaultModelId: null,
   providers: null,
   view: "chat",
   rightOpen: false,
@@ -242,11 +261,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         // 三维始终由档位展开，不各自独立回落（避免「档位是 A、三维是 B」的错位）。
         const preset = presetByKey(saved?.permissionPreset || st.defaultPermissionPreset);
         const knobs = resolveKnobs({ key: preset?.key || saved?.permissionPreset || st.defaultPermissionPreset });
+        // 模型 / 推理等级只认服务端 settings.selected（对齐 ccweb / dsh）：
+        // 本地不存一份，免得两处各说各话（刷新后旧值会把新选的盖掉）。
+        const sel = st.selected;
         return {
           draftSettings: {
-            model: saved?.model || st.defaultModel || "",
-            modelProvider: saved?.modelProvider || "",
-            effort: saved?.effort || st.defaultEffort || "",
+            model: sel?.model || "",
+            modelProvider: sel?.provider || "",
+            effort: sel?.effort || "",
             permissionPreset: preset?.key || DEFAULT_PRESET_KEY,
             sandbox: knobs.sandbox,
             approvalPolicy: knobs.approvalPolicy,
@@ -576,16 +598,55 @@ export const useAppStore = create<AppState>((set, get) => ({
   setDraftSetting: (k, v) => {
     set((s) => {
       const draftSettings = { ...s.draftSettings, [k]: v };
-      // planMode 是逐轮开关，不持久化（下次打开默认关）。
-      const { planMode: _planMode, ...persisted } = draftSettings;
-      void _planMode;
+      // 只有权限档位存本地（本设备的显示偏好）；model / modelProvider / effort 的
+      // 真源是服务端 settings.selected，planMode 是逐轮开关——都不进 localStorage。
+      const { permissionPreset, sandbox, approvalPolicy, approvalsReviewer } = draftSettings;
       try {
-        localStorage.setItem(PREF_KEY, JSON.stringify(persisted));
+        localStorage.setItem(
+          PREF_KEY,
+          JSON.stringify({ permissionPreset, sandbox, approvalPolicy, approvalsReviewer }),
+        );
       } catch {
         // ignore
       }
       return { draftSettings };
     });
+  },
+
+  selectModel: async (providerId, modelId, effort) => {
+    const s = get();
+    const conv = s.conversations.find((c) => c.id === s.activeConversationId) ?? null;
+    // effort 未传 = 沿用当前档位（换模型时调用方已按新模型声明的档位算过）。
+    const nextEffort = effort ?? (conv ? conv.effort || "" : s.draftSettings.effort);
+    const selected = { provider: providerId, model: modelId, effort: nextEffort };
+
+    // 输入框立刻显示新值，不等往返。
+    set((st) => ({
+      draftSettings: {
+        ...st.draftSettings,
+        model: modelId,
+        modelProvider: providerId,
+        effort: nextEffort,
+      },
+    }));
+
+    // 全局那份 = 「新对话用哪一档」：在已有对话里选也会写回它（与 ccweb 的
+    // selectModel 一致——在 A 里选的就是下一张新对话页的默认），而 A/B 各自读
+    // 自己的记录，不受这次写入影响。
+    try {
+      await get().saveSettings({ selected });
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+    }
+
+    if (!conv) return;
+    if (!conv.threadId) {
+      // 还没建 thread 的草稿记录：provider 也能换。
+      await get().updateConversationSettings({ model: modelId, modelProvider: providerId, effort: nextEffort });
+      return;
+    }
+    // 已建 thread：provider 是 thread 级且不可变，只改模型与推理等级。
+    await get().updateConversationSettings({ model: modelId, effort: nextEffort });
   },
 
   setCurrentWorkspace: async (path) => {
@@ -675,11 +736,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const q = provider ? `?provider=${encodeURIComponent(provider)}` : "";
       const res = await apiGet<ModelListResp>(`/api/models${q}`);
       const models = (res.data ?? []).filter((m) => !m.hidden);
-      const def = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
-      set({ models, defaultModelId: def });
-      if (def && !get().draftSettings.model) {
-        get().setDraftSetting("model", def);
-      }
+      // 不替用户挑一个「默认模型」：没选过就是没选过（输入框显示「请选择模型」），
+      // 要选就去菜单里点一次——那一下会写进 settings.selected（对齐 ccweb / dsh）。
+      set({ models });
     } catch {
       // 未登录或 provider 不可用时静默
     }

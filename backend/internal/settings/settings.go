@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,10 +44,12 @@ type Settings struct {
 	CodexHome string `json:"codexHome,omitempty"`
 	// DefaultCwd 是新对话的默认工作目录。
 	DefaultCwd string `json:"defaultCwd,omitempty"`
-	// DefaultModel / DefaultProvider / DefaultEffort 是新对话的默认模型设置。
-	DefaultModel    string `json:"defaultModel,omitempty"`
-	DefaultProvider string `json:"defaultProvider,omitempty"`
-	DefaultEffort   string `json:"defaultEffort,omitempty"`
+	// Selected 是「新对话用哪一档模型」：全局只有一份，对齐 ccweb / dsh 的 selected。
+	//
+	// 在输入框里选模型 / 推理等级就写回它（已有对话也会写——「在 A 里选的那一档
+	// 就是下一张新对话页的默认」）；已有对话本身读各自记录（conversation.Record），
+	// 不受它影响。**没有独立的「默认模型 id」配置**：那只是同一件事的第二份来源。
+	Selected Selection `json:"selected"`
 	// DefaultPermissionPreset 是默认权限档位（4 档预设之一，见 permissions.go）。
 	// 这是权威字段：DefaultSandbox / DefaultApprovalPolicy 只是它的三维镜像（读旧配置迁移用）。
 	DefaultPermissionPreset string `json:"defaultPermissionPreset,omitempty"`
@@ -84,6 +87,16 @@ type Settings struct {
 	LoginTTLHours int `json:"loginTtlHours"`
 }
 
+// Selection 是「新对话用哪一档模型」：provider + model + 推理等级。
+//
+// effort 的空串是**有效值**（默认档：不向 API 声明推理等级，由端点自己决定），
+// 与 ccweb 的 `selected.effort` / dsh 的 `reasoningEffort: undefined` 同一口径。
+type Selection struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort"`
+}
+
 // ProviderModel 是自定义提供商下一个模型的配置（「模型」页的模型行）。
 type ProviderModel struct {
 	ID               string   `json:"id"`
@@ -112,16 +125,15 @@ func (m *ProviderModel) UnmarshalJSON(b []byte) error {
 
 // Public 是对外（GET /api/settings）返回的脱敏视图：密码只回「是否已设置」。
 type Public struct {
-	CodexBinary             string   `json:"codexBinary,omitempty"`
-	CodexHome               string   `json:"codexHome,omitempty"`
-	DefaultCwd              string   `json:"defaultCwd,omitempty"`
-	DefaultModel            string   `json:"defaultModel,omitempty"`
-	DefaultProvider         string   `json:"defaultProvider,omitempty"`
-	DefaultEffort           string   `json:"defaultEffort,omitempty"`
-	DefaultPermissionPreset string   `json:"defaultPermissionPreset,omitempty"`
-	DefaultSandbox          string   `json:"defaultSandbox,omitempty"`
-	DefaultApprovalPolicy   string   `json:"defaultApprovalPolicy,omitempty"`
-	AllowedRoots            []string `json:"allowedRoots,omitempty"`
+	CodexBinary string `json:"codexBinary,omitempty"`
+	CodexHome   string `json:"codexHome,omitempty"`
+	DefaultCwd  string `json:"defaultCwd,omitempty"`
+	// Selected 永远给出确定取值（不是指针）：零值 = 还没选过，新对话按 codex 默认模型起。
+	Selected                Selection `json:"selected"`
+	DefaultPermissionPreset string    `json:"defaultPermissionPreset,omitempty"`
+	DefaultSandbox          string    `json:"defaultSandbox,omitempty"`
+	DefaultApprovalPolicy   string    `json:"defaultApprovalPolicy,omitempty"`
+	AllowedRoots            []string  `json:"allowedRoots,omitempty"`
 	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
 	ProxyURL string `json:"proxyUrl"`
 	// NpmMirror 永远给出确定的取值（永远不是指针）：默认阿里云镜像，
@@ -138,16 +150,16 @@ type Public struct {
 // TCPPassword 只在设置了非空值时生效（明文，不落盘，只存摘要）；
 // 留空表示沿用已保存的密码。
 type Patch struct {
-	CodexBinary             *string   `json:"codexBinary"`
-	CodexHome               *string   `json:"codexHome"`
-	DefaultCwd              *string   `json:"defaultCwd"`
-	DefaultModel            *string   `json:"defaultModel"`
-	DefaultProvider         *string   `json:"defaultProvider"`
-	DefaultEffort           *string   `json:"defaultEffort"`
-	DefaultPermissionPreset *string   `json:"defaultPermissionPreset"`
-	DefaultSandbox          *string   `json:"defaultSandbox"`
-	DefaultApprovalPolicy   *string   `json:"defaultApprovalPolicy"`
-	AllowedRoots            *[]string `json:"allowedRoots"`
+	CodexBinary *string `json:"codexBinary"`
+	CodexHome   *string `json:"codexHome"`
+	DefaultCwd  *string `json:"defaultCwd"`
+	// Selected 整份替换（nil = 不改）：provider + model + effort 一起给，
+	// 与 ccweb 的 `settings.selected` 同一条语义（只决定新建对话用哪一档）。
+	Selected                *Selection `json:"selected"`
+	DefaultPermissionPreset *string    `json:"defaultPermissionPreset"`
+	DefaultSandbox          *string    `json:"defaultSandbox"`
+	DefaultApprovalPolicy   *string    `json:"defaultApprovalPolicy"`
+	AllowedRoots            *[]string  `json:"allowedRoots"`
 
 	ProxyURL  *string `json:"proxyUrl"`
 	NpmMirror *string `json:"npmMirror"`
@@ -177,6 +189,14 @@ func (s *Settings) Normalize() {
 		}
 	}
 	s.normalizePermission()
+	s.Selected.Provider = strings.TrimSpace(s.Selected.Provider)
+	s.Selected.Model = strings.TrimSpace(s.Selected.Model)
+	s.Selected.Effort = strings.TrimSpace(s.Selected.Effort)
+	// 「有模型没提供商」是半截选择（provider 是 thread 级必填项）：整份当没选过，
+	// 新对话按 codex 默认起——别留一个会发出空 provider 的悬空状态。
+	if s.Selected.Provider == "" || s.Selected.Model == "" {
+		s.Selected = Selection{}
+	}
 	if !ValidTCPPort(s.TCPPort) {
 		s.TCPPort = DefaultTCPPort
 	}
@@ -243,25 +263,36 @@ func Open(path string) (*Store, error) {
 	return st, nil
 }
 
-// migrateLegacy 把旧版本（还没有「端口访问」开关时）的访问密码字段搬过来：
-// accessPasswordHash/Salt → tcpPasswordHash/Salt，升级后原密码照常可用、不用重设。
-// 端口访问开关仍是关闭的（默认）——旧版本是「设了密码就要求登录」，语义不同，不自动开。
+// migrateLegacy 把旧版本留下的字段搬进当前形状：
+//   - accessPasswordHash/Salt → tcpPasswordHash/Salt（端口访问开关仍是关闭的，
+//     旧版本是「设了密码就要求登录」，语义不同，不自动开）；
+//   - defaultModel/defaultProvider/defaultEffort → selected（旧的「默认模型」三项
+//     就是「新对话用哪一档」，与现在这一份是同一件事）。**provider 为空的不搬**：
+//     老界面只让人填模型 id，provider 一直是空的（靠 codex 的 model_provider 兜底），
+//     硬塞一个 provider 会把别人的自定义 provider 顶掉——那三项直接丢掉，用户在
+//     输入框里选一次就好（那一下会把完整的三项写进 selected）。
 func (st *Store) migrateLegacy(raw []byte) {
-	if st.s.TCPPasswordHash != "" || st.s.TCPPasswordSalt != "" {
-		return
-	}
 	var legacy struct {
-		Hash string `json:"accessPasswordHash"`
-		Salt string `json:"accessPasswordSalt"`
+		Hash            string `json:"accessPasswordHash"`
+		Salt            string `json:"accessPasswordSalt"`
+		DefaultModel    string `json:"defaultModel"`
+		DefaultProvider string `json:"defaultProvider"`
+		DefaultEffort   string `json:"defaultEffort"`
 	}
 	if err := json.Unmarshal(raw, &legacy); err != nil {
 		return
 	}
-	if legacy.Hash == "" || legacy.Salt == "" {
-		return
+	if st.s.TCPPasswordHash == "" && st.s.TCPPasswordSalt == "" {
+		if legacy.Hash != "" && legacy.Salt != "" {
+			st.s.TCPPasswordHash = legacy.Hash
+			st.s.TCPPasswordSalt = legacy.Salt
+		}
 	}
-	st.s.TCPPasswordHash = legacy.Hash
-	st.s.TCPPasswordSalt = legacy.Salt
+	model := strings.TrimSpace(legacy.DefaultModel)
+	provider := strings.TrimSpace(legacy.DefaultProvider)
+	if st.s.Selected == (Selection{}) && model != "" && provider != "" {
+		st.s.Selected = Selection{Provider: provider, Model: model, Effort: strings.TrimSpace(legacy.DefaultEffort)}
+	}
 }
 
 // Get 返回当前配置副本。
@@ -283,9 +314,7 @@ func (s Settings) public() Public {
 		CodexBinary:             s.CodexBinary,
 		CodexHome:               s.CodexHome,
 		DefaultCwd:              s.DefaultCwd,
-		DefaultModel:            s.DefaultModel,
-		DefaultProvider:         s.DefaultProvider,
-		DefaultEffort:           s.DefaultEffort,
+		Selected:                s.Selected,
 		DefaultPermissionPreset: s.DefaultPermissionPreset,
 		DefaultSandbox:          s.DefaultSandbox,
 		DefaultApprovalPolicy:   s.DefaultApprovalPolicy,
@@ -335,14 +364,12 @@ func (st *Store) Apply(p Patch) (Public, error) {
 	if p.DefaultCwd != nil {
 		next.DefaultCwd = *p.DefaultCwd
 	}
-	if p.DefaultModel != nil {
-		next.DefaultModel = *p.DefaultModel
-	}
-	if p.DefaultProvider != nil {
-		next.DefaultProvider = *p.DefaultProvider
-	}
-	if p.DefaultEffort != nil {
-		next.DefaultEffort = *p.DefaultEffort
+	if p.Selected != nil {
+		next.Selected = Selection{
+			Provider: strings.TrimSpace(p.Selected.Provider),
+			Model:    strings.TrimSpace(p.Selected.Model),
+			Effort:   strings.TrimSpace(p.Selected.Effort),
+		}
 	}
 	if p.DefaultPermissionPreset != nil {
 		if LookupPermissionPreset(*p.DefaultPermissionPreset) == nil {

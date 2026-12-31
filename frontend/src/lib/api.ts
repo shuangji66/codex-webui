@@ -3,6 +3,7 @@ import type {
   Conversation,
   ModelInfo,
   ProviderListResponse,
+  Selection,
   Snapshot,
 } from "../transport/types";
 
@@ -180,9 +181,8 @@ export interface Settings {
   codexBinary?: string;
   codexHome?: string;
   defaultCwd?: string;
-  defaultModel?: string;
-  defaultProvider?: string;
-  defaultEffort?: string;
+  /** 新对话用哪一档模型（对齐 ccweb / dsh 的 selected）；零值 = 还没选过。 */
+  selected?: Selection;
   /** 默认权限档位（4 档预设之一，见 lib/permissionPresets）。 */
   defaultPermissionPreset?: string;
   /** 旧版两维默认权限（后端由 defaultPermissionPreset 镜像出来，UI 不再直接写）。 */
@@ -206,9 +206,8 @@ export interface SettingsPatch {
   codexBinary?: string;
   codexHome?: string;
   defaultCwd?: string;
-  defaultModel?: string;
-  defaultProvider?: string;
-  defaultEffort?: string;
+  /** 整份替换（与后端 settings.Patch 对齐）：provider + model + effort 一起给。 */
+  selected?: Selection;
   defaultPermissionPreset?: string;
   defaultSandbox?: string;
   defaultApprovalPolicy?: string;
