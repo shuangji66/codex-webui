@@ -370,7 +370,11 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         className="w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[14px] text-ink placeholder:text-faint outline-none"
       />
 
-      <div className="flex flex-wrap items-center gap-1.5 px-1.5 pb-1">
+      {/* 工具条是容器查询的容器（对齐 ccweb）：权限档位与 Plan 的文本按**这一行**的
+          实际宽度折叠（不是视口）——侧栏拖宽、右侧栏展开、手机上都跟着可用空间走。
+          窄到放不下时只留图标：图标本身跟着当前档位换，是「现在是哪一档」的线索，
+          文本折掉后靠 aria-label / title 带上完整文案。 */}
+      <div className="@container flex flex-wrap items-center gap-1.5 px-1.5 pb-1">
         {/* `+` 添加菜单（工具条最左一颗圆钮，对齐 ccweb） */}
         <button
           type="button"
@@ -394,6 +398,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           approval={curApproval}
           reviewer={curReviewer}
           onPick={(k) => void onPermission(k)}
+          labelClassName="@max-[460px]:hidden"
         />
 
         {/* Plan 模式（逐轮开关，在输入框工具条内，对齐 ccweb 把模式放工具条的做法） */}
@@ -410,7 +415,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           }`}
         >
           <IconFileText size={13} className="shrink-0" />
-          Plan
+          <span className="@max-[460px]:hidden">Plan</span>
         </button>
 
         {/* 模型 + 推理等级（提供商与模型融合，一级入口） */}
