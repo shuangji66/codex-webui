@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost } from "../../lib/api";
 import { Button } from "../common/Button";
-import { Section, SETTINGS_INPUT, StatusPill } from "../common/Section";
-import { IconCheck, IconExternal } from "../common/Icons";
+import { SETTINGS_INPUT, StatusPill } from "../common/Section";
+import { IconCheck, IconChevronDown, IconExternal, IconRefresh } from "../common/Icons";
 
-// Codex 账号区（「模型」页顶部）：登录状态 + 登录入口。
+// Codex 账号卡片（「模型」页顶部，与下面的提供商卡片同一种卡片形态）：
+// 头部是状态（已登录 / 未登录 + 账号类型），展开后是登录入口或账号信息。
 //
 // 状态与登录全部走运行中的 app-server（account/read、account/login/start）：
 //   - 不走 `codex login` 子进程：运行中的 app-server 不会重新读 auth.json，必须重启才生效；
@@ -53,6 +54,7 @@ export function CodexAccountSection({ onLogin }: { onLogin?: () => void }) {
   const [device, setDevice] = useState<DeviceLogin | null>(null);
   const [copied, setCopied] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(true);
   const onLoginRef = useRef(onLogin);
   onLoginRef.current = onLogin;
 
@@ -71,7 +73,7 @@ export function CodexAccountSection({ onLogin }: { onLogin?: () => void }) {
     void loadStatus();
   }, [loadStatus]);
 
-  // 设备码登录：每 2 秒查一次登录状态，成功后收起设备码卡片。
+  // 设备码登录：每 2 秒查一次登录状态，成功后收起设备码区块。
   useEffect(() => {
     if (!device) return;
     let alive = true;
@@ -123,7 +125,7 @@ export function CodexAccountSection({ onLogin }: { onLogin?: () => void }) {
       setCopied(false);
     });
 
-  // 取消设备码登录：app-server 侧失败不影响本地收起卡片（登录码作废也无所谓）。
+  // 取消设备码登录：app-server 侧失败不影响本地收起（登录码作废也无所谓）。
   const cancelDeviceLogin = () =>
     run(async () => {
       const cur = device;
@@ -149,130 +151,154 @@ export function CodexAccountSection({ onLogin }: { onLogin?: () => void }) {
   const loggedIn = Boolean(status?.loggedIn);
 
   return (
-    <Section
-      title="Codex 登录"
-      desc="未登录时无法真正调用模型（401）。登录状态与账号信息由运行中的 codex 服务直接提供。"
-      actions={
-        <Button size="sm" variant="ghost" onClick={() => void loadStatus()} disabled={busy}>
-          刷新
-        </Button>
-      }
-    >
-      {error && (
-        <div className="mb-2 break-all rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[11.5px] text-danger">
-          {error}
-          <button type="button" onClick={() => setError(null)} className="ml-3 underline">
-            关闭
-          </button>
-        </div>
-      )}
-
-      {loggedIn ? (
-        <div className="rounded-xl border border-line bg-panel/50 px-3 py-2.5 space-y-2">
-          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+    <div className="overflow-hidden rounded-xl border border-line bg-canvas">
+      <div className="flex items-center gap-2 border-b border-line bg-panel/50 px-3 py-2.5">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
+          Codex 账号
+        </span>
+        {status === null ? null : loggedIn ? (
+          <>
             <StatusPill tone="ok" icon={<IconCheck size={10} />}>
               已登录
             </StatusPill>
-            {status?.accountType === "chatgpt" ? (
+            {status.accountType === "chatgpt" ? (
               <StatusPill tone="brand">ChatGPT 账号</StatusPill>
-            ) : status?.accountType === "apiKey" ? (
+            ) : status.accountType === "apiKey" ? (
               <StatusPill tone="muted">API Key</StatusPill>
-            ) : status?.accountType ? (
+            ) : status.accountType ? (
               <StatusPill tone="muted">{status.accountType}</StatusPill>
             ) : null}
-            <div className="ml-auto">
-              <Button size="sm" variant="ghost" onClick={() => void logout()} disabled={busy}>
-                退出登录
-              </Button>
-            </div>
-          </div>
-          {status?.accountType === "chatgpt" && (
-            <div className="space-y-1 text-[11.5px] text-ink-2">
-              {status.email && (
-                <div>
-                  邮箱：<span className="mono">{status.email}</span>
-                </div>
-              )}
-              {status.planType && (
-                <div>
-                  方案：<span className="font-medium text-ink">{planLabel(status.planType)}</span>
-                </div>
-              )}
-              {status.workspaceName && (
-                <div>
-                  工作区：<span className="font-medium text-ink">{status.workspaceName}</span>
-                </div>
-              )}
+          </>
+        ) : (
+          <StatusPill tone="warn">未登录</StatusPill>
+        )}
+        <button
+          type="button"
+          onClick={() => void loadStatus()}
+          disabled={busy}
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
+          aria-label="刷新登录状态"
+          title="刷新登录状态"
+        >
+          <IconRefresh size={13} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          aria-label={expanded ? "收起" : "展开"}
+          aria-expanded={expanded}
+        >
+          <IconChevronDown
+            size={14}
+            className={expanded ? "rotate-180 transition-transform" : "transition-transform"}
+          />
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="space-y-2.5 px-3 py-3">
+          {error && (
+            <div className="break-all rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-[11.5px] text-danger">
+              {error}
+              <button type="button" onClick={() => setError(null)} className="ml-3 underline">
+                关闭
+              </button>
             </div>
           )}
-          {msg && <div className="text-[11.5px] text-ok">{msg}</div>}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <p className="text-[11.5px] text-muted">
-            {status === null
-              ? "查询登录状态中…（也可以用下面的方式直接登录）"
-              : "当前未登录。可用 ChatGPT 账号（设备码）或 API Key 登录。"}
-          </p>
 
-          {device ? (
-            <div className="rounded-xl border border-brand/35 bg-brand-soft px-3 py-2.5 space-y-2">
-              <div className="text-[11.5px] text-ink">
-                在浏览器打开下面的地址，输入一次性代码完成登录：
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                <a
-                  href={device.verificationUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-brand underline break-all"
-                >
-                  {device.verificationUrl}
-                  <IconExternal size={12} />
-                </a>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="mono rounded-md border border-line-strong bg-canvas px-2 py-1 text-[13px] font-semibold tracking-wider text-ink">
-                  {device.userCode}
-                </code>
-                <Button size="sm" variant="secondary" onClick={copyCode}>
-                  {copied ? "已复制" : "复制代码"}
+          {loggedIn ? (
+            <div className="space-y-2">
+              {status?.accountType === "chatgpt" && (
+                <div className="space-y-1 text-[11.5px] text-ink-2">
+                  {status.email && (
+                    <div>
+                      邮箱：<span className="mono">{status.email}</span>
+                    </div>
+                  )}
+                  {status.planType && (
+                    <div>
+                      方案：<span className="font-medium text-ink">{planLabel(status.planType)}</span>
+                    </div>
+                  )}
+                  {status.workspaceName && (
+                    <div>
+                      工作区：<span className="font-medium text-ink">{status.workspaceName}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                {msg && <span className="text-[11.5px] text-ok">{msg}</span>}
+                <Button size="sm" variant="ghost" onClick={() => void logout()} disabled={busy} className="ml-auto">
+                  退出登录
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => void cancelDeviceLogin()} disabled={busy}>
-                  取消
-                </Button>
-                <span className="text-[11px] text-muted">等待授权中…</span>
               </div>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={() => void startDeviceLogin()} disabled={busy}>
-                <IconExternal size={12} />
-                ChatGPT 账号登录
-              </Button>
-            </div>
-          )}
+            <>
+              <p className="text-[11.5px] leading-relaxed text-muted">
+                {status === null
+                  ? "查询登录状态中…（也可以直接用下面的方式登录）"
+                  : "未登录时无法调用模型（401）。用 ChatGPT 账号（设备码）或 API Key 登录。"}
+              </p>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="OpenAI API Key（sk-...）"
-              autoComplete="off"
-              className={`${SETTINGS_INPUT} h-8 min-w-[200px] flex-1 mono`}
-            />
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={busy || !apiKey.trim()}
-              onClick={() => void loginWithKey()}
-            >
-              {busy ? "登录中…" : "用 API Key 登录"}
-            </Button>
-          </div>
+              {device ? (
+                <div className="rounded-lg border border-brand/35 bg-brand-soft px-2.5 py-2 space-y-2">
+                  <div className="text-[11.5px] text-ink">
+                    在浏览器打开下面的地址，输入一次性代码完成登录：
+                  </div>
+                  <a
+                    href={device.verificationUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-brand underline break-all"
+                  >
+                    {device.verificationUrl}
+                    <IconExternal size={12} />
+                  </a>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="mono rounded-md border border-line-strong bg-canvas px-2 py-1 text-[13px] font-semibold tracking-wider text-ink">
+                      {device.userCode}
+                    </code>
+                    <Button size="sm" variant="secondary" onClick={copyCode}>
+                      {copied ? "已复制" : "复制代码"}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => void cancelDeviceLogin()} disabled={busy}>
+                      取消
+                    </Button>
+                    <span className="text-[11px] text-muted">等待授权中…</span>
+                  </div>
+                </div>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={() => void startDeviceLogin()} disabled={busy}>
+                  <IconExternal size={12} />
+                  ChatGPT 账号登录
+                </Button>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="OpenAI API Key（sk-...）"
+                  autoComplete="off"
+                  className={`${SETTINGS_INPUT} h-8 min-w-[200px] flex-1 mono`}
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={busy || !apiKey.trim()}
+                  onClick={() => void loginWithKey()}
+                >
+                  {busy ? "登录中…" : "用 API Key 登录"}
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       )}
-    </Section>
+    </div>
   );
 }

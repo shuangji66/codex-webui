@@ -144,11 +144,9 @@ export function ModelsPage() {
   return (
     <SettingsPage
       title="模型"
-      desc="登录 codex 账号后即可用内置模型；提供商是模型来源（端点 + 密钥），模型挂在提供商下面，模型配置会写进 codex 的模型目录（上下文窗口、图片输入、推理档位）。"
+      desc="Codex 账号决定能不能用内置模型；提供商是模型来源（端点 + 密钥），模型挂在提供商下面，模型配置会写进 codex 的模型目录（上下文窗口、图片输入、推理档位）。"
       status={busy ? <span className="text-[11px] text-muted">处理中…</span> : undefined}
     >
-      <CodexAccountSection onLogin={() => void loadModels()} />
-
       {err && (
         <div className="break-all rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[11.5px] text-danger">
           {err}
@@ -156,6 +154,8 @@ export function ModelsPage() {
       )}
 
       <div className="space-y-3">
+        <CodexAccountSection onLogin={() => void loadModels()} />
+
         {drafts.map((d, idx) => {
           const saved = list.find((p) => p.id === d.providerId);
           const isBuiltin = !d.isNew && saved?.canEdit === false;
