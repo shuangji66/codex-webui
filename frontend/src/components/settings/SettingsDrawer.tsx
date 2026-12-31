@@ -30,6 +30,7 @@ import { Switch } from "../common/Switch";
 import { AcceleratePage } from "./AcceleratePage";
 import { DirsPane } from "./DirSettingsPage";
 import { DeployPage } from "./DeployPage";
+import { RuntimesSettings } from "./RuntimesSettings";
 import {
   BrandMark,
   IconAlert,
@@ -38,6 +39,7 @@ import {
   IconFolder,
   IconGauge,
   IconInfo,
+  IconCpu,
   IconLock,
   IconSettings,
   IconSliders,
@@ -67,7 +69,7 @@ import {
 //   - 顶部标题栏（「设置」+ 关闭按钮）；左列 136px 竖导航，右列滚动内容区；
 //   - 打开过的页签保留挂载（hidden），滚动位置与表单状态不丢。
 
-export type SettingsTabKey = "general" | "cli" | "dirs" | "accelerate" | "deploy" | "access" | "about";
+export type SettingsTabKey = "general" | "cli" | "dirs" | "accelerate" | "deploy" | "runtimes" | "access" | "about";
 
 const NAV_ITEMS: Array<{ key: SettingsTabKey; label: string; icon: ReactNode }> = [
   { key: "general", label: "通用", icon: <IconSettings size={16} /> },
@@ -75,6 +77,7 @@ const NAV_ITEMS: Array<{ key: SettingsTabKey; label: string; icon: ReactNode }> 
   { key: "dirs", label: "目录", icon: <IconFolder size={16} /> },
   { key: "accelerate", label: "加速", icon: <IconGauge size={16} /> },
   { key: "deploy", label: "部署", icon: <IconSliders size={16} /> },
+  { key: "runtimes", label: "运行时", icon: <IconCpu size={16} /> },
   { key: "access", label: "访问", icon: <IconLock size={16} /> },
   { key: "about", label: "关于", icon: <IconInfo size={16} /> },
 ];
@@ -166,6 +169,9 @@ export function SettingsDrawer({
             </Pane>
             <Pane active={tab === "deploy"} mount={tab === "deploy" || visited.has("deploy")}>
               <DeployPage />
+            </Pane>
+            <Pane active={tab === "runtimes"} mount={tab === "runtimes" || visited.has("runtimes")}>
+              <RuntimesSettings />
             </Pane>
             <Pane active={tab === "access"} mount={tab === "access" || visited.has("access")}>
               <AccessPane />

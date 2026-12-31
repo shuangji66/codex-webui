@@ -185,3 +185,60 @@ export interface SkillInfo {
   scope?: string;
   enabled: boolean;
 }
+
+// ---- 「设置 → 运行时」：内置托管运行时的统一门面（GET /api/runtimes/registry） ----
+
+/** 内置运行时 id（顺序与后端 runtimereg.order 一致；本应用不托管 sandbox）。 */
+export type BuiltinRuntimeId =
+  | "node"
+  | "python"
+  | "libs"
+  | "browser"
+  | "office"
+  | "fonts"
+  | "gh"
+  | "glab"
+  | "lark-cli"
+  | "dws"
+  | "wecom-cli";
+
+/** 某一步骤的安装/更新进度（与 runtimereg.Job 对齐）。 */
+export interface RuntimeJobStatus {
+  /** "" | downloading | extracting | installing | done | error | cancelled */
+  phase: string;
+  note: string;
+  error: string;
+  running: boolean;
+  progress?: number;
+  total?: number;
+}
+
+/** 内置托管运行时行（`GET /api/runtimes/registry` 的 builtin 项）。 */
+export interface BuiltinRuntimeItem {
+  id: BuiltinRuntimeId;
+  version: string;
+  installed: boolean;
+  size_bytes: number;
+  outdated?: string;
+  latest?: string;
+  update_available: boolean;
+  check_error?: string;
+  stale_versions?: string[];
+  job: RuntimeJobStatus;
+  can_install: boolean;
+  can_cancel: boolean;
+  can_update: boolean;
+  can_check: boolean;
+  can_prune: boolean;
+  can_remove: boolean;
+  flags?: string[];
+  notes?: string[];
+}
+
+/** `GET /api/runtimes/registry` 的全量快照。 */
+export interface RuntimeRegistrySnapshot {
+  builtin: BuiltinRuntimeItem[];
+  supported: boolean;
+  node_ready?: boolean;
+  python_ready?: boolean;
+}

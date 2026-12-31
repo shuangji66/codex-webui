@@ -128,3 +128,46 @@ func TestChildEnvFallsBackToDefaultPathWhenParentPathEmpty(t *testing.T) {
 		t.Fatalf("父进程 PATH 为空时应回落到默认 PATH，得到: %s", joined)
 	}
 }
+
+// PrependPath 把托管运行时目录插到 PATH 最前，且重复调用不会越拼越长。
+func TestPrependPathPrependsAndDedupes(t *testing.T) {
+	base := []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+	got := PrependPath(base, "/data/runtime/node/24.24.0/bin", "/data/runtime/python/office-venv/bin")
+	var path string
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "PATH=") {
+			path = kv
+		}
+	}
+	want := "PATH=/data/runtime/node/24.24.0/bin:/data/runtime/python/office-venv/bin:/usr/bin:/bin"
+	if path != want {
+		t.Fatalf("PATH 不对:\n got=%s\nwant=%s", path, want)
+	}
+	// 其余变量原样保留。
+	if !strings.Contains(strings.Join(got, "\n"), "LANG=C.UTF-8") {
+		t.Fatalf("其余环境变量丢了: %v", got)
+	}
+	// 重复注入不增长。
+	again := PrependPath(got, "/data/runtime/node/24.24.0/bin")
+	var p2 string
+	for _, kv := range again {
+		if strings.HasPrefix(kv, "PATH=") {
+			p2 = kv
+		}
+	}
+	if p2 != want {
+		t.Fatalf("重复注入改变了 PATH: %s", p2)
+	}
+}
+
+// 没有目录时不改动环境；env 里没有 PATH 时补一条。
+func TestPrependPathNoDirsAndMissingPath(t *testing.T) {
+	base := []string{"LANG=C.UTF-8"}
+	if got := PrependPath(base); len(got) != 1 || got[0] != "LANG=C.UTF-8" {
+		t.Fatalf("无目录时不该改动: %v", got)
+	}
+	got := PrependPath(base, "/opt/rt/bin")
+	if !strings.Contains(strings.Join(got, "\n"), "PATH=/opt/rt/bin") {
+		t.Fatalf("缺 PATH 时应补一条: %v", got)
+	}
+}

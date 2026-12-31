@@ -21,11 +21,15 @@ import (
 	"time"
 
 	"codexwebui/backend/internal/authz"
+	"codexwebui/backend/internal/browserbin"
+	"codexwebui/backend/internal/clitool"
 	"codexwebui/backend/internal/codexbin"
 	"codexwebui/backend/internal/conversation"
 	"codexwebui/backend/internal/history"
 	"codexwebui/backend/internal/hub"
 	"codexwebui/backend/internal/manager"
+	"codexwebui/backend/internal/officebin"
+	"codexwebui/backend/internal/runtimebin"
 	"codexwebui/backend/internal/settings"
 	"codexwebui/backend/internal/terminal"
 	"codexwebui/backend/internal/thread"
@@ -56,6 +60,20 @@ type Deps struct {
 	DataDir string
 	// CodexBin 是 codex 二进制版本托管（「设置 → 部署」），可为 nil。
 	CodexBin *codexbin.Manager
+	// 托管运行时（「设置 → 运行时」）：语言运行时、浏览器、Office 引擎与可选 CLI。
+	// 都可为 nil（未装配时运行时接口回 503 / 空清单）。
+	Runtimes *runtimebin.Manager
+	Browser  *browserbin.Manager
+	Office   *officebin.Manager
+	GH       *clitool.Manager
+	Glab     *clitool.Manager
+	LarkCLI  *clitool.Manager
+	DWS      *clitool.Manager
+	WeComCLI *clitool.Manager
+	// RuntimeBinDir 是托管运行时的稳定命令目录（PATH 里注入的就是它，见
+	// internal/runtimepath）。装/删运行时后重刷它的软链即可生效，不必重启 app-server。
+	// 空 = 不做软链（单测）。
+	RuntimeBinDir string
 	// CodexBinary 返回当前期望生效的 codex 二进制路径（由装配层给出：托管优先，其次配置）。
 	CodexBinary func() string
 	// Version 是进程版本号。
@@ -173,6 +191,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/terminal/slots", s.handleTerminalSlots)
 	s.mux.HandleFunc("/ws/terminal", s.handleTerminalWS)
 	s.mux.HandleFunc("/api/codex/", s.handleCodexDeploy)
+	s.mux.HandleFunc("/api/runtimes/registry", s.authed(s.handleRuntimeRegistry))
+	s.mux.HandleFunc("/api/runtimes/builtin/", s.authed(s.handleBuiltinRuntimeAction))
+	s.mux.HandleFunc("/api/runtimes/builtin", s.authed(s.handleBuiltinRuntimeRemove))
 	s.mux.HandleFunc("/api/settings", s.handleSettings)
 	s.mux.HandleFunc("/api/settings/proxy", s.handleApplyProxy)
 	s.mux.HandleFunc("/api/history", s.handleHistory)
