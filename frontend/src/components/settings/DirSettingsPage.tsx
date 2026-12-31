@@ -246,7 +246,7 @@ export function DirsPane() {
             type="button"
             disabled={busy || !pathInput.trim()}
             onClick={() => void handleAddPath(pathInput)}
-            className="h-8 rounded-[10px] px-3 text-[12px] font-medium bg-brand text-white hover:bg-brand-hover disabled:opacity-40"
+            className="h-8 rounded-[10px] px-3 text-[12px] font-medium bg-brand text-on-brand hover:bg-brand-hover disabled:opacity-40"
           >
             {busy ? "处理中…" : "授权并添加"}
           </button>

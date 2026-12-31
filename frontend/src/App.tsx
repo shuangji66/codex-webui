@@ -171,7 +171,7 @@ function DeployHintBanner({ onOpen, onClose }: { onOpen: () => void; onClose: ()
       <button
         type="button"
         onClick={onOpen}
-        className="rounded-[8px] bg-brand px-2.5 py-1 text-[11px] font-medium text-white hover:bg-brand-hover"
+        className="rounded-[8px] bg-brand px-2.5 py-1 text-[11px] font-medium text-on-brand hover:bg-brand-hover"
       >
         去部署
       </button>
@@ -239,7 +239,7 @@ function NewChatView() {
           <div className="flex items-center justify-center gap-2.5">
             <BrandMark size={34} />
             <span className="text-[21px] font-semibold tracking-tight text-ink">
-              今天想让 Codex 做什么？
+              无界智联万象
             </span>
             {/* 与左侧图标等宽的空位：让标题本身落在中轴上（对齐 ccweb 的做法） */}
             <span aria-hidden="true" className="w-[34px] shrink-0" />

@@ -17,7 +17,7 @@ export function Button({
     md: "h-8 px-3 text-[12px] rounded-[9px]",
   };
   const variants = {
-    primary: "bg-brand text-white hover:bg-brand-hover disabled:opacity-40",
+    primary: "bg-brand text-on-brand hover:bg-brand-hover disabled:opacity-40",
     secondary:
       "border border-line-strong bg-canvas text-ink hover:bg-panel-strong disabled:opacity-40",
     ghost: "text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-40",

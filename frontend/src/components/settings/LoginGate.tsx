@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
+import { BrandMark } from "../common/Icons";
 
 export function LoginGate() {
   const [pw, setPw] = useState("");
@@ -25,9 +26,7 @@ export function LoginGate() {
         }}
       >
         <div className="flex items-center gap-2 mb-4">
-          <span className="w-8 h-8 rounded-lg bg-brand text-white flex items-center justify-center text-sm font-bold">
-            Cx
-          </span>
+          <BrandMark size={32} />
           <h1 className="text-lg font-semibold text-ink">codex-webui</h1>
         </div>
         <p className="text-xs text-muted mb-4">请输入访问密码以继续。</p>
@@ -42,7 +41,7 @@ export function LoginGate() {
         <button
           type="submit"
           disabled={busy}
-          className="mt-4 w-full text-sm py-2 rounded-md bg-brand text-white disabled:opacity-50"
+          className="mt-4 w-full text-sm py-2 rounded-md bg-brand text-on-brand disabled:opacity-50"
         >
           {busy ? "登录中…" : "登录"}
         </button>

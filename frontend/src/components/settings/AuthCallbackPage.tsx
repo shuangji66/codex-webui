@@ -50,7 +50,7 @@ export function AuthCallbackPage() {
         </p>
         <a
           href={backTo}
-          className="inline-block rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white"
+          className="inline-block rounded-lg bg-brand px-4 py-2 text-xs font-medium text-on-brand"
         >
           回到 codex-webui
         </a>

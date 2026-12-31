@@ -39,7 +39,7 @@ export function McpPage() {
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          className="text-xs px-3 py-1.5 rounded bg-brand text-white disabled:opacity-50"
+          className="text-xs px-3 py-1.5 rounded bg-brand text-on-brand disabled:opacity-50"
         >
           {loading ? "连接检查中（较慢）…" : "刷新并连接"}
         </button>
@@ -117,7 +117,7 @@ export function SkillsPage() {
         <button
           type="button"
           onClick={() => void load()}
-          className="text-xs px-3 py-1.5 rounded bg-brand text-white"
+          className="text-xs px-3 py-1.5 rounded bg-brand text-on-brand"
         >
           {loading ? "加载中…" : "刷新"}
         </button>

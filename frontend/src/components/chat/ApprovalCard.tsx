@@ -41,7 +41,7 @@ export function ApprovalCard({
                       title={opt.description}
                       className={`text-xs px-2.5 py-1 rounded-md border ${
                         answers[q.id] === opt.label
-                          ? "border-brand bg-brand text-white"
+                          ? "border-brand bg-brand text-on-brand"
                           : "border-line bg-panel text-ink hover:border-brand"
                       }`}
                       onClick={() => setAnswers((a) => ({ ...a, [q.id]: opt.label }))}
@@ -64,7 +64,7 @@ export function ApprovalCard({
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
-            className="text-xs px-3 py-1.5 rounded-md bg-brand text-white disabled:opacity-50"
+            className="text-xs px-3 py-1.5 rounded-md bg-brand text-on-brand disabled:opacity-50"
             disabled={busy}
             onClick={async () => {
               setBusy(true);
@@ -119,7 +119,7 @@ export function ApprovalCard({
         {opts.map((o) => {
           const cls =
             o.style === "primary"
-              ? "bg-brand text-white hover:opacity-90"
+              ? "bg-brand text-on-brand hover:opacity-90"
               : o.style === "danger"
                 ? "border border-danger text-danger hover:bg-danger/10"
                 : "border border-line-strong bg-panel text-ink hover:border-brand";

@@ -9,7 +9,7 @@ import { baseName } from "../../lib/fsBrowse";
 
 // Composer 对齐 ccweb / dsh：
 //   - 输入框是一张大圆角卡片（bg-canvas + border-line + shadow-soft），顶部文本区，
-//     底部一行药丸选择器（模型 / 强度 / 沙箱 / 审批）+ 右端陶土色圆形发送/停止键；
+//     底部一行药丸选择器（模型 / 强度 / 沙箱 / 审批）+ 右端品牌色圆形发送/停止键；
 //   - **工作区选择器与 Plan 模式在卡片外面、输入框上方**（对齐 ccweb 的新对话页胶囊
 //     与 dsh 的 hero 结构）：它们是「这条对话怎么起」的参数，不该挤在工具条里；
 //   - `centered`：新对话页把输入框摆进居中布局里（不再贴底）。
@@ -264,7 +264,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             onClick={() => void submit()}
             aria-label="发送"
             title="发送（Enter）"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-brand text-white transition hover:bg-brand-hover disabled:opacity-40"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-brand text-on-brand transition hover:bg-brand-hover disabled:opacity-40"
           >
             <IconSend size={15} />
           </button>
@@ -297,7 +297,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         onClick={() => void pickPlan()}
         className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition ${
           planActive
-            ? "bg-brand text-white hover:bg-brand-hover"
+            ? "bg-brand text-on-brand hover:bg-brand-hover"
             : "bg-panel-strong/70 text-ink-2 hover:bg-panel-strong"
         }`}
       >

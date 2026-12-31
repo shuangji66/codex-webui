@@ -3,7 +3,7 @@
 /* dark: 工具类跟随 data-theme（用户可在设置里强制浅色/深色）。 */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* 设计令牌对齐 ccweb：中性底、陶土色强调 (#d97757)、大圆角卡片、命令绿字。 */
+/* 设计令牌对齐 ccweb：中性底、品牌强调色取自 logo 渐变（#3941ff / #7a9dff）、大圆角卡片、命令绿字。 */
 @theme inline {
   --color-canvas: var(--c-canvas);
   --color-panel: var(--c-panel);
@@ -17,6 +17,7 @@
   --color-brand: var(--c-brand);
   --color-brand-hover: var(--c-brand-hover);
   --color-brand-soft: var(--c-brand-soft);
+  --color-on-brand: var(--c-on-brand);
   --color-bubble: var(--c-bubble);
   --color-danger: var(--c-danger);
   --color-warn: var(--c-warn);
@@ -44,10 +45,11 @@
   --c-faint: #9ca3af;
   --c-line: #ececee;
   --c-line-strong: #dedee2;
-  --c-brand: #d97757;
-  --c-brand-hover: #c96645;
-  --c-brand-soft: #fdf1ec;
-  --c-bubble: #f5f1ed;
+  --c-brand: #3941ff;
+  --c-brand-hover: #2b32e0;
+  --c-brand-soft: #eef0ff;
+  --c-on-brand: #ffffff;
+  --c-bubble: #eff1fb;
   --c-danger: #dc2626;
   --c-warn: #b45309;
   --c-ok: #059669;
@@ -83,10 +85,11 @@
   --c-faint: #717782;
   --c-line: #262a31;
   --c-line-strong: #333842;
-  --c-brand: #d97757;
-  --c-brand-hover: #e58f70;
-  --c-brand-soft: #3a241d;
-  --c-bubble: #2a2320;
+  --c-brand: #7a9dff;
+  --c-brand-hover: #93b0ff;
+  --c-brand-soft: #1f2748;
+  --c-on-brand: #0b1020;
+  --c-bubble: #222a44;
   --c-danger: #f87171;
   --c-warn: #fbbf24;
   --c-ok: #34d399;
