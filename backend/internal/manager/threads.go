@@ -152,15 +152,16 @@ func (m *Manager) Unsubscribe(threadID string) error {
 
 // TurnConfig 是 turn/start 的逐轮覆盖字段。
 type TurnConfig struct {
-	Input             []any  `json:"input"`
-	Model             string `json:"model,omitempty"`
-	Effort            string `json:"effort,omitempty"`
-	Summary           string `json:"summary,omitempty"`
-	ServiceTier       string `json:"serviceTier,omitempty"`
-	Cwd               string `json:"cwd,omitempty"`
-	ApprovalPolicy    any    `json:"approvalPolicy,omitempty"`
-	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
-	SandboxPolicy     any    `json:"sandboxPolicy,omitempty"`
+	Input               []any  `json:"input"`
+	ClientUserMessageID string `json:"clientUserMessageId,omitempty"`
+	Model               string `json:"model,omitempty"`
+	Effort              string `json:"effort,omitempty"`
+	Summary             string `json:"summary,omitempty"`
+	ServiceTier         string `json:"serviceTier,omitempty"`
+	Cwd                 string `json:"cwd,omitempty"`
+	ApprovalPolicy      any    `json:"approvalPolicy,omitempty"`
+	ApprovalsReviewer   string `json:"approvalsReviewer,omitempty"`
+	SandboxPolicy       any    `json:"sandboxPolicy,omitempty"`
 	// CollaborationMode 是 Plan 模式：{"mode":"plan","settings":{"model":"..."}}。
 	CollaborationMode any `json:"collaborationMode,omitempty"`
 }
@@ -168,6 +169,9 @@ type TurnConfig struct {
 // StartTurn 调 turn/start。返回 turn id。
 func (m *Manager) StartTurn(threadID string, cfg TurnConfig) (string, error) {
 	params := map[string]any{"threadId": threadID, "input": cfg.Input}
+	if cfg.ClientUserMessageID != "" {
+		params["clientUserMessageId"] = cfg.ClientUserMessageID
+	}
 	if cfg.Model != "" {
 		params["model"] = cfg.Model
 	}
@@ -218,9 +222,20 @@ func (m *Manager) InterruptTurn(threadID, turnID string) error {
 
 // SteerTurn 在轮次进行中插话（expectedTurnId 必须匹配当前活跃轮次）。
 func (m *Manager) SteerTurn(threadID, expectedTurnID string, input []any) error {
-	_, err := m.call("turn/steer", map[string]any{
+	return m.SteerTurnWithClientID(threadID, expectedTurnID, input, "")
+}
+
+// SteerTurnWithClientID 与 SteerTurn 相同，但额外携带 clientUserMessageId：
+// codex 会把它回填到 userMessage item 的 `clientId` 字段，前端据此把乐观气泡与
+// 真正的 item/started 对上（不必按文本猜哪条是刚插进去的话）。
+func (m *Manager) SteerTurnWithClientID(threadID, expectedTurnID string, input []any, clientUserMessageID string) error {
+	params := map[string]any{
 		"threadId": threadID, "expectedTurnId": expectedTurnID, "input": input,
-	})
+	}
+	if clientUserMessageID != "" {
+		params["clientUserMessageId"] = clientUserMessageID
+	}
+	_, err := m.call("turn/steer", params)
 	return err
 }
 

@@ -111,6 +111,14 @@ type Server struct {
 
 	// mcpOAuth 是一次进行中的远程 MCP 授权（临时端口 + 回调转发，见 mcp_api.go）。
 	mcpOAuth mcpOAuthState
+
+	// 本地消息队列（「排队」与「插话」的投递调度，见 queue.go）。
+	queuesMu    sync.Mutex
+	queues      map[string]*convQueueState
+	queueFileMu sync.Mutex
+	// queueRunner 供单测替换 turn/steer/interrupt 的 RPC 调用（nil = 走真实 Manager）。
+	queueRunner queueRunner
+	queuePath   string
 }
 
 // maxConcurrentLoginChecks 限制同时进行的 PBKDF2 密码校验数（进程级）。
@@ -135,6 +143,7 @@ func New(d Deps) *Server {
 		d.Guard.SetTTLSource(func() time.Duration { return d.Settings.LoginTTL() })
 	}
 	s.routes()
+	s.initQueue()
 	return s
 }
 
@@ -513,6 +522,7 @@ func (s *Server) interruptTurn(w http.ResponseWriter, r *http.Request, id string
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	s.pauseQueueForThread(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

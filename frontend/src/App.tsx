@@ -315,7 +315,11 @@ function ChatView() {
 
   return (
     <>
-      {snapshot ? <MessageList snapshot={snapshot} /> : <div className="flex-1" />}
+      {snapshot ? (
+        <MessageList snapshot={snapshot} echoes={ts?.echoes} />
+      ) : (
+        <div className="flex-1" />
+      )}
       {/* 审批 / 提问浮层挂在输入框上方（覆盖消息区，不占布局高度）：消息区是滚动容器，
           卡片挂在文档流末尾时往上翻历史就看不见，而审批是阻塞的。 */}
       <div className="relative shrink-0">

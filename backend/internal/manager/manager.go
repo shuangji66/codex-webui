@@ -82,6 +82,10 @@ type Manager struct {
 	// 实现必须非阻塞、不能同步发 RPC：它跑在 app-server 读循环的 goroutine 上，
 	// 同步等一个响应会等来一个只有这条读循环才能送到的包 → 死锁。
 	globalNotif func(method string, params json.RawMessage)
+	// notifHook 是任意带 threadId 通知的附加观察器（网关用来驱动本地消息队列：
+	// turn/completed 后自动派发下一条）。实现必须非阻塞（内部异步处理），
+	// 同样跑在 app-server 读循环 goroutine 上。
+	notifHook func(threadID, method string, params json.RawMessage)
 }
 
 // New 创建 manager（尚未拉起进程）。
@@ -310,6 +314,13 @@ func (m *Manager) SetGlobalNotification(fn func(method string, params json.RawMe
 	m.mu.Unlock()
 }
 
+// SetThreadNotificationHook 注册 thread 通知的附加观察器（不替代原有分派）。
+func (m *Manager) SetThreadNotificationHook(fn func(threadID, method string, params json.RawMessage)) {
+	m.mu.Lock()
+	m.notifHook = fn
+	m.mu.Unlock()
+}
+
 // OnNotification 把通知按 threadId 分派给对应 thread；没有对应 thread 的丢弃。
 func (m *Manager) OnNotification(method string, params json.RawMessage) {
 	tid := extractThreadID(params)
@@ -325,6 +336,7 @@ func (m *Manager) OnNotification(method string, params json.RawMessage) {
 	m.mu.Lock()
 	th := m.threads[tid]
 	parent := m.threads[m.subagents[tid]]
+	hook := m.notifHook
 	m.mu.Unlock()
 	if th == nil {
 		// 子代理 thread 的通知：只有「服务端自己解掉了挂起请求」这一条要管——
@@ -336,6 +348,10 @@ func (m *Manager) OnNotification(method string, params json.RawMessage) {
 		return
 	}
 	th.HandleNotification(method, params)
+	// 在 Thread 状态更新完之后通知观察器：此时读 Snapshot 拿到的是本轮终态。
+	if hook != nil {
+		hook(tid, method, params)
+	}
 }
 
 // OnRequest 把服务端请求（审批）分派给对应 thread；找不到的立刻回错误。

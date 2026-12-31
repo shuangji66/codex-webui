@@ -230,3 +230,35 @@ describe("threadState", () => {
     expect(s.snapshot!.meta.approvalPolicy).toBe("granular");
   });
 });
+
+describe("队列与插话状态", () => {
+  it("snapshot 保留客户端已有的 queue 与 echoes；queue/changed 与 items/pruned 生效", () => {
+    const snap = { meta: { id: "t1" }, status: "idle", turns: [] };
+    let st = applySnapshot(snap as never);
+    st = applyEvent(st, "queue/changed", { threadId: "t1", paused: false, items: [{ id: "q1", clientUserMessageId: "qc1", text: "排队的", createdAt: 1 }] });
+    st = { ...st, echoes: [{ localId: "echo-x", clientUserMessageId: "cx", text: "x", placement: "steering" as const, createdAt: 1 }] };
+    st = applyEvent(st, "snapshot", { ...snap, turns: [{ id: "turn1", status: "inProgress", items: [{ id: "a_old", type: "agentMessage", startedAtMs: 100, text: "半截" }] }] });
+    expect(st.queue?.items).toHaveLength(1);
+    expect(st.echoes).toHaveLength(1);
+    st = applyEvent(st, "items/pruned", { threadId: "t1", itemIds: ["a_old"] });
+    expect(st.snapshot?.turns[0]?.items).toHaveLength(0);
+  });
+});
+
+describe("回归：增量事件不能丢 queue 与 echoes", () => {
+  it("item/started、item/delta、turn/completed 都不抹掉本地队列与乐观回显", () => {
+    let st = applySnapshot({ meta: { id: "t1" }, status: "active", turns: [{ id: "turn1", status: "inProgress", items: [] }] } as never);
+    st = applyEvent(st, "queue/changed", { threadId: "t1", paused: false, items: [{ id: "q1", clientUserMessageId: "qc1", text: "排队", createdAt: 1 }] });
+    st = { ...st, echoes: [{ localId: "echo-1", clientUserMessageId: "c1", text: "插话", placement: "steering" as const, createdAt: Date.now() }] };
+    st = applyEvent(st, "item/started", { turnId: "turn1", item: { id: "a1", type: "agentMessage", text: "" } });
+    expect(st.queue?.items).toHaveLength(1);
+    expect(st.echoes).toHaveLength(1);
+    st = applyEvent(st, "item/delta", { turnId: "turn1", itemId: "a1", kind: "agentMessage", delta: "hi" });
+    expect(st.queue?.items).toHaveLength(1);
+    expect(st.echoes).toHaveLength(1);
+    st = applyEvent(st, "turn/completed", { turn: { id: "turn1", status: "completed", items: [{ id: "a1", type: "agentMessage", text: "hi" }] } });
+    expect(st.queue?.items).toHaveLength(1);
+    // 注意：echo placement=steering 在 turn/completed 不在这里清（store 的 retireEchoes 统一清），applyEvent 只保证不丢字段。
+    expect(st.echoes).toHaveLength(1);
+  });
+});

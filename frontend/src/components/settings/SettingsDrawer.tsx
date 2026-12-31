@@ -311,6 +311,22 @@ function GeneralPane() {
                 ))}
               </select>
             </SettingRow>
+            <SettingRow
+              title="运行中按 Enter"
+              desc="对话运行中按普通 Enter / 点发送按钮时的投递方式；Ctrl/Cmd+Enter 始终使用另一种。选「插话」会把消息直接注入当前轮（模型流式输出中可能打断当前回复重新生成）。"
+            >
+              <select
+                value={st.busyEnterBehavior || "queue"}
+                onChange={(e) => {
+                  const v = e.target.value === "steer" ? "steer" : "queue";
+                  void saveServer({ busyEnterBehavior: v });
+                }}
+                className={`${SETTINGS_INPUT} h-8`}
+              >
+                <option value="queue">排队发送（当前轮结束后发送）</option>
+                <option value="steer">插话发送（插入当前轮）</option>
+              </select>
+            </SettingRow>
           </SettingRows>
         )}
       </Section>

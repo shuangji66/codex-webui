@@ -140,7 +140,13 @@ export interface ConversationOpenResp {
 export interface SendResp {
   data: Conversation;
   threadId: string;
-  turnId: string;
+  turnId?: string;
+  mode?: string;
+  steered?: boolean;
+  started?: boolean;
+  clientUserMessageId?: string;
+  queue?: import("./submission").QueueView;
+  queueItem?: import("./submission").QueuedMessage;
   snapshot?: Snapshot;
 }
 
@@ -185,6 +191,7 @@ export interface Settings {
   selected?: Selection;
   /** 默认权限档位（4 档预设之一，见 lib/permissionPresets）。 */
   defaultPermissionPreset?: string;
+  busyEnterBehavior?: "queue" | "steer";
   /** 旧版两维默认权限（后端由 defaultPermissionPreset 镜像出来，UI 不再直接写）。 */
   defaultSandbox?: string;
   defaultApprovalPolicy?: string;
@@ -210,8 +217,9 @@ export interface SettingsPatch {
   /** 整份替换（与后端 settings.Patch 对齐）：provider + model + effort 一起给。 */
   selected?: Selection;
   defaultPermissionPreset?: string;
-  defaultSandbox?: string;
+  busyEnterBehavior?: "queue" | "steer";
   defaultApprovalPolicy?: string;
+  defaultSandbox?: string;
   allowedRoots?: string[];
 
   proxyUrl?: string;

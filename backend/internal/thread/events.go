@@ -28,6 +28,10 @@ const (
 	KindWarning          = "warning"
 	KindQueueChanged     = "thread/queue/changed"
 	KindCompacted        = "thread/compacted"
+	// KindItemsPruned 广播「本轮结束时仍未闭合、且不在 turn/completed 最终 items 里的 item」
+	// 被清理的消息：主要来源是 turn/steer 打断半截流式输出后留下的 agentMessage
+	// （codex 不会给它发 item/completed，reload 历史也不带它）。
+	KindItemsPruned = "items/pruned"
 )
 
 // HandleNotification 处理一条 thread 相关通知（由 manager 从 appserver 分发过来）。
@@ -355,7 +359,30 @@ func (t *Thread) onTurnCompleted(params json.RawMessage) {
 	t.upsertTurnLocked(p.Turn)
 	// 轮次结束：把流式缓冲清掉（权威内容已经在 turn.items 里）。
 	t.clearStreamsLocked()
+	// turn/completed 的 items 并不含本轮全部条目（实测连首条 userMessage 都不一定带），
+	// 所以不能按它整表覆盖；但**被 steer 或 interrupt 打断的那半截流式 agentMessage**
+	// 只有 item/started、永远没有 item/completed，也不在完成列表里 → 顺手清掉。
+	var pruned []string
+	for i := range t.turns {
+		tv := t.turns[i]
+		if tv.Status == "inProgress" {
+			continue
+		}
+		keep := make([]Item, 0, len(tv.Items))
+		for _, it := range tv.Items {
+			if it.Type == ItemAgentMessage && it.CompletedAtMs == 0 {
+				pruned = append(pruned, it.ID)
+				delete(t.itemIndex, it.ID)
+				continue
+			}
+			keep = append(keep, it)
+		}
+		tv.Items = keep
+	}
 	t.mu.Unlock()
+	if len(pruned) > 0 {
+		t.emitThread(KindItemsPruned, map[string]any{"threadId": t.ID, "itemIds": pruned})
+	}
 	t.emitThread(KindTurnCompleted, params)
 }
 

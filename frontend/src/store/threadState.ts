@@ -1,9 +1,14 @@
 import { approvalKey, type Item, type PendingApproval, type Snapshot, type Turn } from "../transport/types";
+import type { PendingEcho, QueueView } from "../lib/submission";
 
 // 线程实时状态：turns 保持后端的顺序与结构，delta 直接叠加在对应 item 的 raw 上。
 export interface ThreadState {
   snapshot: Snapshot | null;
   pending: PendingApproval[];
+  /** 本地待发送队列（来自后端 queue/changed 推送与发送响应）。 */
+  queue?: QueueView;
+  /** 乐观回显（等待 codex 的 userMessage item 到达后退休）。 */
+  echoes?: PendingEcho[];
 }
 
 export function initialThreadState(): ThreadState {
@@ -61,7 +66,25 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
   switch (kind) {
     case "snapshot": {
       const snap = data as Snapshot;
-      return applySnapshot(snap);
+      const next = applySnapshot(snap);
+      // 保留客户端已有的队列视图（队列不随 thread snapshot 走，后端另推 queue/changed）。
+      next.queue = state.queue;
+      next.echoes = state.echoes;
+      return next;
+    }
+
+    case "queue/changed":
+      return { ...state, queue: data as QueueView };
+
+    case "items/pruned": {
+      if (!state.snapshot) return state;
+      const ids = new Set(((d.itemIds as string[]) || []).filter((x) => typeof x === "string"));
+      if (ids.size === 0) return state;
+      const snap = structuredClone(state.snapshot);
+      for (const turn of snap.turns) {
+        turn.items = turn.items.filter((it) => !ids.has(it.id));
+      }
+      return { ...state, snapshot: snap };
     }
 
     case "turn/started":
@@ -105,7 +128,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       const nextPending = kind === "turn/completed"
         ? state.pending.filter((p) => p.turnId !== turnPayload.id)
         : state.pending;
-      return { snapshot: snap, pending: nextPending };
+      return { ...state, snapshot: snap, pending: nextPending };
     }
 
     case "item/started": {
@@ -119,7 +142,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       const idx = turn.items.findIndex((i) => i.id === item.id);
       if (idx >= 0) turn.items[idx] = item;
       else turn.items.push(item);
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "item/completed": {
@@ -131,7 +154,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       const turn = ensureTurn(snap.turns, turnId);
       if (typeof d.completedAtMs === "number") item.completedAtMs = d.completedAtMs;
       mergeItem(turn, item);
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "item/delta": {
@@ -142,7 +165,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       if (!itemId) return state;
       const snap = structuredClone(state.snapshot);
       applyDeltaToSnapshot(snap, itemId, kindOfDelta, delta, d as DeltaMeta);
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "item/fileChange/patchUpdated": {
@@ -152,7 +175,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       const snap = structuredClone(state.snapshot);
       const found = findItem(snap.turns, itemId);
       if (found) found.raw.changes = changes;
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "item/commandExecution/terminalInteraction": {
@@ -172,7 +195,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
         list.push(stdin);
         found.raw.terminalInputs = list;
       }
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "approval/request": {
@@ -181,7 +204,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       // 那会把首条审批当假值丢掉：审批不自动显示，发条消息带回 snapshot 才出现。
       if (approvalKey(pa?.requestId) === "") return state;
       if (state.pending.some((p) => approvalKey(p.requestId) === approvalKey(pa.requestId))) return state;
-      return { snapshot: state.snapshot, pending: [...state.pending, pa] };
+      return { ...state, snapshot: state.snapshot, pending: [...state.pending, pa] };
     }
 
     case "approval/resolved": {
@@ -196,21 +219,21 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       if (!state.snapshot) return state;
       const snap = structuredClone(state.snapshot);
       snap.diff = (d.diff as string) ?? "";
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "turn/plan/updated": {
       if (!state.snapshot) return state;
       const snap = structuredClone(state.snapshot);
       snap.plan = d as unknown as Snapshot["plan"];
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "thread/tokenUsage/updated": {
       if (!state.snapshot) return state;
       const snap = structuredClone(state.snapshot);
       snap.tokenUsage = data as Snapshot["tokenUsage"];
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "thread/status/changed": {
@@ -218,7 +241,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       const snap = structuredClone(state.snapshot);
       snap.status = (d.status as string) || snap.status;
       snap.activeFlags = (d.activeFlags as string[]) ?? [];
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     case "thread/name/updated":
@@ -251,7 +274,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
           if (m) snap.meta.collaborationMode = m;
         }
       }
-      return { snapshot: snap, pending: state.pending };
+      return { ...state, snapshot: snap, pending: state.pending };
     }
 
     default:
