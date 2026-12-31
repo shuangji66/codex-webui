@@ -13,7 +13,7 @@ import {
 describe("validTCPPort", () => {
   it("接受范围内端口", () => {
     expect(validTCPPort(TCP_PORT_MIN)).toBe(true);
-    expect(validTCPPort("3141")).toBe(true);
+    expect(validTCPPort("1618")).toBe(true);
     expect(validTCPPort(TCP_PORT_MAX)).toBe(true);
   });
 
@@ -25,7 +25,7 @@ describe("validTCPPort", () => {
   });
 
   it("拒绝非整数与空值", () => {
-    expect(validTCPPort("3141.5")).toBe(false);
+    expect(validTCPPort("1618.5")).toBe(false);
     expect(validTCPPort("")).toBe(false);
     expect(validTCPPort("abc")).toBe(false);
   });

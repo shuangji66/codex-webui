@@ -6,7 +6,7 @@
 export const TCP_PORT_MIN = 1025;
 export const TCP_PORT_MAX = 65535;
 /** 默认端口：与后端 settings.DefaultTCPPort 保持一致。 */
-export const TCP_PORT_DEFAULT = 3141;
+export const TCP_PORT_DEFAULT = 1618;
 
 /** 端口输入是否合法（整数，且在 1025–65535 之间）。 */
 export function validTCPPort(value: string | number): boolean {

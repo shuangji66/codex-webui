@@ -39,7 +39,7 @@ CODEXWEBUI_BASEURL=/app/CodexWebUI CODEXWEBUI_SOCK=/path/to/app.sock \
     - unix socket（飞牛网关反代，前缀注入 `<base href>`，免密，可信 `X-Trim-Userid`）；
     - **端口访问**（`设置 → 访问`）：默认关闭，开启后须用访问密码登录（PBKDF2 摘要落盘，
       登录换会话令牌、会话表落盘重启不踢人，登录失败按来源限流），**只监听 IPv4**，
-      开关/端口（1025–65535，默认 3141）/密码/登录有效期（12–72h，默认 24）可运行期改，
+      开关/端口（1025–65535，默认 1618）/密码/登录有效期（12–72h，默认 24）可运行期改，
       保存时先真的 bind 一次再落盘；
     - **调试通道**（`-addr`，默认关闭）：只绑回环、免访问密码，本机排障与前端联调用；
   - **飞牛目录授权**：`trimapi` 经 apiscope socket 查询/撤销 `trim.file.userAccess`（token 现读，应用自身目录防撤保护），

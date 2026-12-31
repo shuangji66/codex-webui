@@ -16,7 +16,7 @@ import (
 // 端口访问（TCP 直连通道）的默认值与边界。与 ccweb 保持一致。
 const (
 	// DefaultTCPPort 是端口访问的默认端口。设置页可改，保存后立即换监听。
-	DefaultTCPPort = 3141
+	DefaultTCPPort = 1618
 	// MinTCPPort / MaxTCPPort 是端口范围。下限取 1025：1024 及以下是特权端口，
 	// 普通应用用户绑不上，前端先挡住，不用等后端返回 permission denied。
 	MinTCPPort = 1025
@@ -60,7 +60,7 @@ type Settings struct {
 	// TCPEnabled 是「端口访问」开关：默认关闭，开启后才监听 TCP 端口。
 	// 开启必须已设置访问密码（空密码的端口访问等于把 shell 敞开）。
 	TCPEnabled bool `json:"tcpEnabled"`
-	// TCPPort 是端口访问监听的端口（1025–65535，默认 3141）。
+	// TCPPort 是端口访问监听的端口（1025–65535，默认 1618）。
 	TCPPort int `json:"tcpPort"`
 	// TCPPasswordHash / TCPPasswordSalt 是访问密码的 PBKDF2 摘要与盐（base64）。
 	// 空 = 从未设置过访问密码。**明文永不落盘，摘要也永不回传前端**。

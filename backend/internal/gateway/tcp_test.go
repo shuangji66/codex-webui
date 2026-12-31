@@ -481,7 +481,7 @@ func TestDebugChannelFence(t *testing.T) {
 	// TCP 通道的跨源请求同样拒绝。
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
-	req.Host = "nas.local:3141"
+	req.Host = "nas.local:1618"
 	req.Header.Set("Origin", "http://evil.example")
 	srv.ChannelHandler(ChannelTCP, "").ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
