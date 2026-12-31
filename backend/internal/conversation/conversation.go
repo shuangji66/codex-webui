@@ -49,6 +49,19 @@ type Record struct {
 
 	CreatedAt int64 `json:"createdAt"`
 	UpdatedAt int64 `json:"updatedAt"`
+
+	// SessionStats 是 host 侧量到的整会话 decode 统计（tok/s 用，对齐 dsh 的
+	// sessionStats / ccweb 的同名字段）：decodeMs = 首 token → 消息完成，
+	// decodeTokens = 对应请求的输出 token。
+	SessionStats *SessionStats `json:"sessionStats,omitempty"`
+}
+
+// SessionStats 是整会话的 decode 统计（只增不减）。
+type SessionStats struct {
+	// DecodeMs 是所有已量到请求的「首 token → 消息完成」耗时之和（毫秒）。
+	DecodeMs int64 `json:"decodeMs"`
+	// DecodeTokens 是同一批请求的输出 token 之和。
+	DecodeTokens int64 `json:"decodeTokens"`
 }
 
 // IsDraft 报告这条会话是否还没在 codex 侧创建 thread。
@@ -194,6 +207,36 @@ func (s *Store) Update(id string, fn func(*Record)) error {
 	}
 	fn(r)
 	r.UpdatedAt = time.Now().Unix()
+	return s.saveLocked()
+}
+
+// AddSessionDecode 把一批 decode 样本累进记录（ms / tokens 增量，负数夹到 0）。
+//
+// 只增不减：跨回合、跨进程重启都靠这份累计值。两个都为 0 时不写盘（no-op）。
+func (s *Store) AddSessionDecode(id string, ms, tokens int64) error {
+	if ms < 0 {
+		ms = 0
+	}
+	if tokens < 0 {
+		tokens = 0
+	}
+	if ms == 0 && tokens == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.recs[id]
+	if !ok {
+		return errors.New("conversation: 会话不存在")
+	}
+	// 先拷贝再改：别在写盘成功前污染读方（与 ccweb 同一条理由）。
+	var stats SessionStats
+	if r.SessionStats != nil {
+		stats = *r.SessionStats
+	}
+	stats.DecodeMs += ms
+	stats.DecodeTokens += tokens
+	r.SessionStats = &stats
 	return s.saveLocked()
 }
 

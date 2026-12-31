@@ -9,19 +9,21 @@ import (
 // 事件种类（推给前端的 kind）。与 codex 的 method 名保持一一对应，
 // 前端按 kind 分派；这里只做少量归一化（如 delta 归到 item 上）。
 const (
-	KindSnapshot         = "snapshot"
-	KindThreadStarted    = "thread/started"
-	KindStatusChanged    = "thread/status/changed"
-	KindNameUpdated      = "thread/name/updated"
-	KindSettingsUpdate   = "thread/settings/updated"
-	KindTurnStarted      = "turn/started"
-	KindTurnCompleted    = "turn/completed"
-	KindItemStarted      = "item/started"
-	KindItemCompleted    = "item/completed"
-	KindItemDelta        = "item/delta"
-	KindTurnDiff         = "turn/diff/updated"
-	KindTurnPlan         = "turn/plan/updated"
-	KindTokenUsage       = "thread/tokenUsage/updated"
+	KindSnapshot       = "snapshot"
+	KindThreadStarted  = "thread/started"
+	KindStatusChanged  = "thread/status/changed"
+	KindNameUpdated    = "thread/name/updated"
+	KindSettingsUpdate = "thread/settings/updated"
+	KindTurnStarted    = "turn/started"
+	KindTurnCompleted  = "turn/completed"
+	KindItemStarted    = "item/started"
+	KindItemCompleted  = "item/completed"
+	KindItemDelta      = "item/delta"
+	KindTurnDiff       = "turn/diff/updated"
+	KindTurnPlan       = "turn/plan/updated"
+	KindTokenUsage     = "thread/tokenUsage/updated"
+	// KindDecode 是 host 侧量出来的 decode 样本（tok/s 用，见 decode.go）。
+	KindDecode           = "thread/decode"
 	KindApproval         = "approval/request"
 	KindApprovalResolved = "approval/resolved"
 	KindError            = "error"
@@ -409,6 +411,11 @@ func (t *Thread) onItemCompleted(params json.RawMessage) {
 	delete(t.streamReasoning, it.ID)
 	delete(t.streamCommand, it.ID)
 	delete(t.streamPlan, it.ID)
+	// decode 计时：记下 agentMessage 的完成时刻（首 token 时刻在 delta 里记过，
+	// 输出 token 要等随后的 tokenUsage 通知）。
+	if t.decode != nil {
+		t.decode.noteMessageCompleted(it.Type, it.ID, it.CompletedAtMs)
+	}
 	hook := t.onSubagent
 	t.mu.Unlock()
 	t.notifySubagents(it, hook)
@@ -440,6 +447,10 @@ func (t *Thread) onTextDelta(params json.RawMessage, kind string) {
 	} else {
 		t.streamText[p.ItemID] += p.Delta
 	}
+	// decode 计时：本次请求的第一条非空 delta 到达时记下首 token 时刻。
+	if t.decode != nil {
+		t.decode.noteFirstToken(p.Delta, time.Now())
+	}
 	t.mu.Unlock()
 	payload := map[string]any{
 		"itemId": p.ItemID, "kind": kind, "delta": p.Delta,
@@ -462,6 +473,11 @@ func (t *Thread) onReasoningSummaryDelta(params json.RawMessage) {
 	}
 	t.mu.Lock()
 	t.streamReasoning[p.ItemID] += p.Delta
+	// decode 计时：reasoning 的 summary delta 也是「模型的第一个 token」
+	// （dsh 的 isTokenDelta 把 reasoning 算首 token；codex 的思考走这个通知）。
+	if t.decode != nil {
+		t.decode.noteFirstToken(p.Delta, time.Now())
+	}
 	t.mu.Unlock()
 	payload := map[string]any{
 		"itemId": p.ItemID, "kind": "reasoningSummary", "delta": p.Delta,
@@ -565,11 +581,34 @@ func (t *Thread) onTokenUsage(params json.RawMessage) {
 	if ok {
 		v = mergeTokenUsage(t.tokenUsage, v)
 		t.tokenUsage = v
+		// decode 结算：每次 tokenUsage 代表一次请求结束（实测 0.180.0：
+		// item/completed → tokenUsage → turn/completed）。用 last.outputTokens
+		// 补分子，然后把计时清零（下一次请求重新计首 token）。
+		// 压缩标记（只有 totalTokens）不结算——那次没有请求。
+		if t.decode != nil && !v.Last.isCompactionMarker() {
+			if smp := t.decode.take(v.TurnID); smp != nil && v.Last.OutputTokens > 0 {
+				smp.Tokens = v.Last.OutputTokens
+				// 超过上限的样本丢弃（上游把整段回复合并下发 → 速度虚高）。
+				if float64(smp.Tokens)/(float64(smp.Ms)/1000) <= MaxGenerationTPS {
+					t.decodeSamples = append(t.decodeSamples, *smp)
+				}
+			}
+		}
+	}
+	samples := t.decodeSamples
+	if len(samples) > 0 {
+		t.decodeSamples = nil
 	}
 	t.mu.Unlock()
 	if ok {
+		if len(samples) > 0 {
+			t.emitThread(KindDecode, samples)
+		}
 		t.emitThread(KindTokenUsage, v)
 		return
+	}
+	if len(samples) > 0 {
+		t.emitThread(KindDecode, samples)
 	}
 	t.emitThread(KindTokenUsage, params)
 }

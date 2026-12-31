@@ -14,14 +14,18 @@ import {
   contextPercent,
   formatCacheHit,
   formatCounts,
+  formatSpeed,
   formatTokens,
   sessionTotal,
+  throughput,
   uncachedInput,
 } from "../../lib/usage";
-import type { TokenUsage } from "../../transport/types";
+import type { SessionStats, TokenUsage } from "../../transport/types";
 
 interface Props {
   usage: TokenUsage | undefined;
+  /** 整会话 decode 统计（tok/s 用，来自会话记录的 sessionStats）。 */
+  sessionStats?: SessionStats;
   turns: number;
   tools: number;
   events: number;
@@ -73,12 +77,19 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** 底栏那行文字：轮数 / 会话累计 token。 */
-function summaryText(usage: TokenUsage | undefined, turns: number, events: number): string {
+/** 底栏那行文字：轮数 / 会话累计 token / 速度（对齐 ccweb 的 summaryText）。 */
+function summaryText(
+  usage: TokenUsage | undefined,
+  sessionStats: SessionStats | undefined,
+  turns: number,
+  events: number,
+): string {
   const total = sessionTotal(usage);
+  const tps = throughput(sessionStats);
   const parts: string[] = [];
   if (turns > 0) parts.push(`${turns} 轮`);
   if (total > 0) parts.push(formatTokens(total));
+  if (tps !== undefined) parts.push(`${formatSpeed(tps)} tok/s`);
   if (parts.length > 0) return parts.join(" · ");
   return events > 0 ? `共 ${events} 条事件` : "";
 }
@@ -87,14 +98,15 @@ const PANEL_WIDTH = 264;
 const PANEL_HEIGHT = 320;
 
 /** 底栏右侧的用量块：整块一个按钮（文字 + 圆环 + 百分比），点开是用量明细。 */
-export function UsageStats({ usage, turns, tools, events }: Props) {
+export function UsageStats({ usage, sessionStats, turns, tools, events }: Props) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setAnchor(null), []);
   const pos = useAnchoredPanel(anchor, anchor !== null, PANEL_WIDTH, PANEL_HEIGHT, "end");
   useDismiss(anchor !== null, panelRef, anchor, close);
 
-  const text = summaryText(usage, turns, events);
+  const text = summaryText(usage, sessionStats, turns, events);
+  const tps = throughput(sessionStats);
   const pct = usage ? contextPercent(usage.contextTokens, usage.modelContextWindow) : undefined;
   const last = usage?.last;
   const total = sessionTotal(usage);
@@ -179,11 +191,12 @@ export function UsageStats({ usage, turns, tools, events }: Props) {
               )}
             </div>
 
-            {counts && (
+            {(tps !== undefined || counts) && (
               <>
                 <div className="my-1.5 h-px bg-line" />
                 <div className="space-y-1 text-[11px]">
-                  <Row label="累计">{counts}</Row>
+                  {tps !== undefined && <Row label="生成速度">{formatSpeed(tps)} tok/s</Row>}
+                  {counts && <Row label="累计">{counts}</Row>}
                 </div>
               </>
             )}

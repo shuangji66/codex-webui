@@ -823,6 +823,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           // 正在看的对话结果就在眼前，挂绿点只会让人以为漏了什么。
           if (kind === "turn/completed" || kind === "turn/started") {
             const conv = s.conversations.find((c) => c.threadId === tid);
+            if (kind === "turn/completed") {
+              // 轮次结束：会话记录里的 decode 统计（sessionStats）由后端在
+              // tokenUsage 之前写入，这里拉一次就能拿到新的 tok/s。
+              void get().loadConversations();
+            }
             if (conv) {
               const finished = kind === "turn/completed" && conv.id !== s.activeConversationId;
               if (finished && !s.doneIds[conv.id]) {

@@ -329,6 +329,8 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	})
 	// 没有 threadId 的通知（MCP OAuth 授权完成等）转给网关处理——按 threadId 分派会丢掉它们。
 	mgr.SetGlobalNotification(srv.OnGlobalNotification)
+	// decode 统计的旁路观察者：把 thread 量到的 decode 样本累进 conversations.json。
+	h.SetObserver(srv.ObserveThreadEvent)
 
 	// 内置 MCP 服务（codexwebui-browser / codexwebui-office）：幂等写进 codex 的
 	// config.toml（两条都无条件注册，运行时装没装都写）。失败只记日志——注册不上

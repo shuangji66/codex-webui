@@ -4,8 +4,10 @@ import {
   contextPercent,
   formatCacheHit,
   formatCounts,
+  formatSpeed,
   formatTokens,
   sessionTotal,
+  throughput,
   uncachedInput,
 } from "./usage";
 import type { TokenUsage } from "../transport/types";
@@ -88,6 +90,22 @@ describe("formatCounts", () => {
     expect(formatCounts(3, 131, 207)).toBe("3 轮 · 131 次工具 · 207 条事件");
     expect(formatCounts(0, 0, 0)).toBe("");
     expect(formatCounts(2, 0, 5)).toBe("2 轮 · 5 条事件");
+  });
+});
+
+describe("throughput / formatSpeed", () => {
+  it("tok/s = decodeTokens ÷ (decodeMs/1000)；缺数据时 undefined", () => {
+    expect(throughput({ decodeMs: 2000, decodeTokens: 400 })).toBe(200);
+    expect(throughput({ decodeMs: 0, decodeTokens: 400 })).toBeUndefined();
+    expect(throughput({ decodeMs: 2000, decodeTokens: 0 })).toBeUndefined();
+    expect(throughput(undefined)).toBeUndefined();
+  });
+
+  it("≥10 取整，<10 留一位小数", () => {
+    expect(formatSpeed(200)).toBe("200");
+    expect(formatSpeed(12.4)).toBe("12");
+    expect(formatSpeed(3.45)).toBe("3.5");
+    expect(formatSpeed(0.8)).toBe("0.8");
   });
 });
 

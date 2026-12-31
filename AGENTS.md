@@ -396,9 +396,19 @@ frontend/
       口径换算：`Usage.In = input_tokens - cached - cache_write`（保证 `Input() == codex input_tokens`）。
     - 用量页开关是 `settings.UsageStatsEnabled`（默认关）；`/api/usage/settings` 的 POST 必须同时写 settings.json，
       否则重启后又变回关闭。`LoadHistory` 要按 `nextCursor` 翻页拉完（底栏「N 轮」= turns.length，只拉 200 轮会少算）。
-    - 回归测试：`thread/tokenusage_test.go`、`manager/manager_test.go`（`TestEarlyTokenUsageNotificationIsReplayed` /
+    - **tok/s（decode 统计）**：协议里没有耗时字段（`tokenUsage` 只有 token 数），
+      照 dsh 的 `sessionStats` 口径在 host 侧量（`thread/decode.go`）：
+      `decodeMs = 首个非空 delta 到达 → agentMessage 的 item/completed`，`decodeTokens = 那次请求的
+      last.outputTokens`，`tok/s = decodeTokens ÷ (decodeMs/1000)`。**按请求计**（不是按 item）：
+      一个请求可能先出 reasoning item 再出 agentMessage，reasoning 的首 token 也算起点
+      （codex 的思考走 `item/reasoning/summaryTextDelta`，不是 `textDelta`——两者都要记首 token）。
+      每次 `thread/tokenUsage/updated` 结算一次并清零计时；压缩标记（只有 totalTokens）不结算；
+      超过 `MaxGenerationTPS=1000` 的样本丢弃（上游合并下发）。样本经 `KindDecode` 事件 + hub 旁路观察者
+      （`gateway/decode_stats.go`）累进 `conversations.json` 的 `sessionStats`（`conversation.AddSessionDecode`），
+      前端在 `turn/completed` 时重拉会话列表拿新值。
+    - 回归测试：`thread/tokenusage_test.go`、`thread/decode_test.go`、`manager/manager_test.go`（`TestEarlyTokenUsageNotificationIsReplayed` /
       `TestFetchAllTurnsPaginates`）、`usagestat/usage_test.go`、`gateway/usage_api_test.go`、
-      `frontend/src/lib/usage.test.ts`、`frontend/src/components/chat/UsageStats.test.tsx`。
+      `gateway/decode_stats_test.go`、`frontend/src/lib/usage.test.ts`、`frontend/src/components/chat/UsageStats.test.tsx`。
 
 ## 4. 飞牛与双通道约定
 

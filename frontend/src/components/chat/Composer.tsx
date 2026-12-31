@@ -522,7 +522,13 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               {isRunning ? "正在生成…" : "Enter 发送 · Shift+Enter 换行"}
             </span>
           )}
-          <UsageStats usage={tokenUsage} turns={stats.turns} tools={stats.tools} events={stats.events} />
+          <UsageStats
+            usage={tokenUsage}
+            sessionStats={conv?.sessionStats}
+            turns={stats.turns}
+            tools={stats.tools}
+            events={stats.events}
+          />
         </div>
       </div>
 

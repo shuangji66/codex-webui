@@ -22,6 +22,16 @@ type Hub struct {
 	topics map[string]map[Client]struct{}
 	// clients 是所有已连接的客户端（系统通道广播用，不按 topic）。
 	clients map[Client]struct{}
+	// observer 是事件的旁路观察者（gateway 用：把 decode 样本累进会话记录）。
+	// **在 app-server 读循环 goroutine 上被调**，实现必须非阻塞（只入队 / 轻量处理）。
+	observer func(threadID, kind string, data any)
+}
+
+// SetObserver 注册事件观察者（旁路，不影响广播；可为 nil）。
+func (h *Hub) SetObserver(fn func(threadID, kind string, data any)) {
+	h.mu.Lock()
+	h.observer = fn
+	h.mu.Unlock()
 }
 
 // New 创建 hub。
@@ -81,7 +91,13 @@ func (h *Hub) Emit(threadID, kind string, data any) {
 	for c := range set {
 		targets = append(targets, c)
 	}
+	obs := h.observer
 	h.mu.RUnlock()
+	// 旁路观察者：**在查客户端之前调**，没订阅者时也要触发（decode 样本不该因为
+	// 用户切走了页面就丢）。
+	if obs != nil {
+		obs(threadID, kind, data)
+	}
 	if len(targets) == 0 {
 		return
 	}

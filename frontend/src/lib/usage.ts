@@ -76,6 +76,24 @@ export function sessionTotal(u: TokenUsage | undefined): number {
 }
 
 /**
+ * 整会话生成速度（tok/s）：decodeTokens ÷ decodeMs（口径对齐 dsh 的 sessionStats）。
+ *
+ * 分母只算 decode（首 token → 消息完成），不含首字延迟——所以它不是「墙钟速度」，
+ * 而是模型实际吐字速度。数据来自 host 侧量到的 `sessionStats`（落在会话记录里，
+ * 重启 / 换设备都还在）；没有样本时返回 undefined（不显示 0）。
+ */
+export function throughput(s: { decodeMs?: number; decodeTokens?: number } | undefined): number | undefined {
+  if (!s?.decodeMs || s.decodeMs <= 0 || !s.decodeTokens || s.decodeTokens <= 0) return undefined;
+  return s.decodeTokens / (s.decodeMs / 1000);
+}
+
+/** 速度的显示文本：≥10 取整，<10 留一位小数（对齐 dsh / ccweb）。 */
+export function formatSpeed(tps: number): string {
+  const clamped = Number.isFinite(tps) ? Math.max(0, tps) : 0;
+  return clamped >= 10 ? String(Math.round(clamped)) : String(Math.round(clamped * 10) / 10);
+}
+
+/**
  * 本轮 / 会话的「N 轮 · N 次工具 · N 条事件」。
  *
  * 工具数 = 非正文/非用户的过程项（`isProcessItem` 那个集合）；事件数 = item 总数。

@@ -98,6 +98,11 @@ type Thread struct {
 	// tokenUsage 是当前 thread 的用量投影（由 thread/tokenUsage/updated 归约而来，
 	// 见 tokenusage.go：上下文占用 / 缓存命中率都是后端算好的派生字段）。
 	tokenUsage *TokenUsage
+	// decode 记录「当前请求」的首 token 时刻与消息完成时刻（tok/s 用，见 decode.go）。
+	decode *decodeTracker
+	// decodeSamples 是已结算但还没被消费的 decode 样本（随 KindDecode 事件发出，
+	// 由 gateway 累进 conversations.json 的 sessionStats）。
+	decodeSamples []DecodeSample
 	// diff 是本轮聚合 diff（turn/diff/updated）。
 	diff string
 	// plan 是 update_plan 的步骤清单（turn/plan/updated）。
@@ -146,6 +151,7 @@ func New(id string, sender Sender, emit Emitter) *Thread {
 		sender:          sender,
 		emit:            emit,
 		itemIndex:       make(map[string]int),
+		decode:          newDecodeTracker(),
 		streamText:      make(map[string]string),
 		streamReasoning: make(map[string]string),
 		streamCommand:   make(map[string]string),
@@ -246,4 +252,3 @@ func (t *Thread) TokenUsage() *TokenUsage {
 	cp := *t.tokenUsage
 	return &cp
 }
-

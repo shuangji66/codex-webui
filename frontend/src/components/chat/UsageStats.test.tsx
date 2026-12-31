@@ -27,6 +27,18 @@ const usage: TokenUsage = {
 };
 
 describe("UsageStats", () => {
+  it("有 sessionStats 时底栏显示 tok/s", () => {
+    const html = renderToStaticMarkup(
+      <UsageStats usage={usage} sessionStats={{ decodeMs: 2000, decodeTokens: 400 }} turns={1} tools={0} events={0} />,
+    );
+    expect(html).toContain("200 tok/s");
+  });
+
+  it("没有 sessionStats 时不显示 tok/s", () => {
+    const html = renderToStaticMarkup(<UsageStats usage={usage} turns={1} tools={0} events={0} />);
+    expect(html).not.toContain("tok/s");
+  });
+
   it("没有用量时不渲染", () => {
     expect(renderToStaticMarkup(<UsageStats usage={undefined} turns={0} tools={0} events={0} />)).toBe("");
   });

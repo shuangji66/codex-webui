@@ -141,6 +141,13 @@ export interface Conversation {
   archived?: boolean;
   createdAt: number;
   updatedAt: number;
+  /** 整会话 decode 统计（tok/s 用）：decodeMs = 首 token → 消息完成，decodeTokens = 输出 token。 */
+  sessionStats?: SessionStats;
+}
+
+export interface SessionStats {
+  decodeMs: number;
+  decodeTokens: number;
 }
 
 export interface WorkspaceEntry {
