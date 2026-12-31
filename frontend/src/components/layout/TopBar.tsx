@@ -103,6 +103,6 @@ function viewTitle(view: string): string {
     case "hooks":
       return "Hooks";
     default:
-      return "Codex WebUI";
+      return "Codex";
   }
 }

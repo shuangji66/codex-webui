@@ -527,7 +527,7 @@ export function LeftSidebar({
         <div className="flex min-w-0 items-center gap-2">
           <BrandMark size={25} className="shrink-0" />
           <span className="truncate text-[15px] font-semibold tracking-tight text-ink">
-            Codex WebUI
+            Codex
           </span>
         </div>
         <div className="ml-auto flex items-center gap-0.5">

@@ -7,7 +7,6 @@ import { modelEfforts, modelsForProvider, normalizeEffort, resolveProviderId } f
 import {
   DANGER_CONFIRM,
   isDangerousPreset,
-  presetOfKnobs,
   resolveKnobs,
   type PermissionPresetKey,
 } from "../../lib/permissionPresets";
@@ -91,11 +90,6 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     "on-request";
   const curEffort = conv ? conv.effort || "" : draftSettings.effort;
   const curReviewer = snapshot?.meta.approvalsReviewer || conv?.approvalsReviewer || "user";
-  const curPreset = presetOfKnobs({
-    sandbox: curSandbox,
-    approvalPolicy: curApproval,
-    approvalsReviewer: curReviewer,
-  });
 
   // 可选模型：内置 OpenAI 用模型目录，自定义提供商用手填的 id 列表。
   const providerModels = useMemo(
@@ -500,8 +494,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
         {card}
 
-        <div className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-faint">
-          <span className="truncate">{curPreset ? `权限 ${curPreset.label}` : "权限 自定义"}</span>
+        <div className="mt-1.5 flex justify-end px-1 text-[10.5px] text-faint">
           <span className="mono shrink-0">
             {(() => {
               const tu = snapshot?.tokenUsage?.tokenUsage;
