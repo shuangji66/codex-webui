@@ -11,6 +11,7 @@ import { DirSettingsPage } from "./components/settings/DirSettingsPage";
 import { HooksPage, McpPage, SkillsPage } from "./components/settings/FeaturePages";
 import { ModelsPage } from "./components/settings/ModelsPage";
 import { BrandMark } from "./components/common/Icons";
+import { SystemDialogs } from "./components/common/SystemDialogs";
 import { apiGet } from "./lib/api";
 import { useSidebarCollapsed, setSidebarCollapsed } from "./lib/sidebarCollapsed";
 
@@ -129,6 +130,7 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         initialTab={settingsTab}
       />
+      <SystemDialogs />
     </div>
   );
 }
@@ -144,7 +146,7 @@ function RightSidebarDesktop() {
   const view = useAppStore((s) => s.view);
   if (!rightOpen || view !== "chat") return null;
   return (
-    <div className="hidden h-full w-[380px] shrink-0 border-l border-line bg-panel lg:block">
+    <div className="hidden h-full shrink-0 lg:block">
       <RightSidebar />
     </div>
   );

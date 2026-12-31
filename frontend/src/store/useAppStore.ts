@@ -31,7 +31,6 @@ import { pickUsableCwd } from "../lib/fsBrowse";
 import { cleanPath, workspaceFor } from "../lib/workspaces";
 
 export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
-export type RightTab = "files" | "git" | "terminal" | "changes";
 
 export interface AppState {
   info: InfoResp | null;
@@ -66,7 +65,6 @@ export interface AppState {
   // 视图
   view: FeatureView;
   rightOpen: boolean;
-  rightTab: RightTab;
   // 连接与运行状态
   wsConnected: boolean;
   busy: boolean; // 发送请求在途（HTTP 未回）
@@ -107,7 +105,6 @@ export interface AppState {
   /** 重命名工作区显示名（不动真实目录）。 */
   renameWorkspace: (path: string, name: string) => Promise<void>;
   setView: (v: FeatureView) => void;
-  setRightTab: (t: RightTab) => void;
   toggleRight: (open?: boolean) => void;
   loadModels: (provider?: string) => Promise<void>;
   loadProviders: () => Promise<void>;
@@ -187,7 +184,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   providers: null,
   view: "chat",
   rightOpen: false,
-  rightTab: "files",
   wsConnected: false,
   busy: false,
   errorBanner: null,
@@ -621,7 +617,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setView: (v) => set({ view: v }),
-  setRightTab: (t) => set({ rightTab: t, rightOpen: true }),
   toggleRight: (open) => set((s) => ({ rightOpen: open ?? !s.rightOpen })),
 
   loadModels: async (provider?: string) => {

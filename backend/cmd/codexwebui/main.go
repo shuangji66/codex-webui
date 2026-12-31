@@ -187,6 +187,9 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	trimSock := strings.TrimSpace(os.Getenv("CODEXWEBUI_TRIM_SOCKET"))
 	dirAuth := trimapi.New(trimSock, appName, func() string { return os.Getenv("TRIM_API_TOKEN") })
 
+	termMgr := terminal.NewManager(terminal.Options{})
+	defer termMgr.CloseAll()
+
 	assets, _ := webui.FS()
 	srv := gateway.New(gateway.Deps{
 		Settings:      st,
@@ -195,7 +198,7 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 		Manager:       mgr,
 		History:       history.New(mgr.Caller()),
 		Conversations: convs,
-		Terminals:     terminal.NewManager(),
+		Terminals:     termMgr,
 		DataDir:       dataDir,
 		DirAuth:       dirAuth,
 		DirsProtected: gateway.ProtectedDirs(dataDir, cfg.CodexHome),

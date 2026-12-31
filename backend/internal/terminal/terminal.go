@@ -1,83 +1,104 @@
 // Package terminal 提供右侧栏的内置终端：服务端托管 Linux PTY。
 // 前端只做渲染（xterm.js），所有 shell 都在服务端 PTY 里跑。
+//
+// 终端不随 WebSocket 连接生死：连接只附着到终端；关闭标签页时显式 Close；
+// 无人附着且确认空闲超时后由后台清扫回收。
 package terminal
 
 import (
 	"errors"
-	"sync"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 )
 
-// ErrNotFound 表示终端 id 不存在。
-var ErrNotFound = errors.New("terminal: 会话不存在")
+// ErrUnsupported 表示当前平台没有实现 PTY。
+var ErrUnsupported = errors.New("terminal: 当前平台不支持内置终端")
 
-// Session 是一个终端会话。
-type Session struct {
-	ID  string
-	pty *ptySession
-}
+// DefaultCols / DefaultRows 是前端未上报尺寸时的初始窗口。
+const (
+	DefaultCols = 80
+	DefaultRows = 24
+	MaxCols     = 400
+	MaxRows     = 200
+)
 
-// Manager 管理所有终端会话。
-type Manager struct {
-	mu       sync.Mutex
-	sessions map[string]*Session
-}
-
-// NewManager 创建终端管理器。
-func NewManager() *Manager {
-	return &Manager{sessions: make(map[string]*Session)}
-}
-
-// Create 新建一个 PTY 会话。
-func (m *Manager) Create(cwd string, cols, rows uint16) (*Session, error) {
-	pty, err := startSession(cwd, cols, rows)
-	if err != nil {
-		return nil, err
+// FindShell 选择内置终端使用的 shell。
+//
+// 优先级：显式配置 > $SHELL > bash > sh。只接受绝对路径或 PATH 中可找到的
+// 可执行文件，避免把请求里的任意字符串交给 exec。
+func FindShell(preferred string) (string, error) {
+	candidates := make([]string, 0, 8)
+	if p := strings.TrimSpace(preferred); p != "" {
+		candidates = append(candidates, p)
 	}
-	s := &Session{ID: newID(), pty: pty}
-	m.mu.Lock()
-	m.sessions[s.ID] = s
-	m.mu.Unlock()
-	return s, nil
-}
-
-// Get 按 id 取会话。
-func (m *Manager) Get(id string) (*Session, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, ok := m.sessions[id]
-	return s, ok
-}
-
-// Remove 移除并关闭会话。
-func (m *Manager) Remove(id string) {
-	m.mu.Lock()
-	s, ok := m.sessions[id]
-	delete(m.sessions, id)
-	m.mu.Unlock()
-	if ok {
-		_ = s.pty.Close()
+	candidates = append(candidates, os.Getenv("SHELL"), "bash", "sh", "/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if !strings.ContainsRune(c, filepath.Separator) {
+			if p, err := exec.LookPath(c); err == nil {
+				return p, nil
+			}
+			continue
+		}
+		if st, err := os.Stat(c); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+			return c, nil
+		}
 	}
+	return "", errors.New("terminal: 找不到可用的 shell（尝试 $SHELL / bash / sh）")
 }
 
-// Read 从 master 读输出。
-func (s *Session) Read(p []byte) (int, error) { return s.pty.master.Read(p) }
-
-// Write 向 master 写输入。
-func (s *Session) Write(p []byte) (int, error) {
-	if s.pty == nil || s.pty.master == nil {
-		return 0, errClosed
+// clampSize 把前端上报的终端尺寸收进合理范围。
+func clampSize(cols, rows uint16) (uint16, uint16) {
+	if cols < 2 {
+		cols = DefaultCols
 	}
-	return s.pty.master.Write(p)
+	if rows < 1 {
+		rows = DefaultRows
+	}
+	if cols > MaxCols {
+		cols = MaxCols
+	}
+	if rows > MaxRows {
+		rows = MaxRows
+	}
+	return cols, rows
 }
 
-// Resize 调整尺寸。
-func (s *Session) Resize(cols, rows uint16) error { return s.pty.Resize(cols, rows) }
+// hasAnyLocale 报告环境里是否已经有字符集相关的设置。
+func hasAnyLocale(env []string) bool {
+	for _, k := range []string{"LC_ALL=", "LC_CTYPE=", "LANG="} {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, k) && strings.TrimSpace(kv[len(k):]) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
-// Close 关闭会话。
-func (s *Session) Close() error { return s.pty.Close() }
-
-func newID() string {
-	b := make([]byte, 8)
-	_, _ = randRead(b)
-	return hexEncode(b)
+// shellEnv 复制当前环境，但固定 PWD/TERM/COLORTERM。
+//
+// 必须给一个 UTF-8 locale：本应用由系统启动器拉起，继承环境里常常一个 LANG/LC_* 都没有，
+// 此时 bash 的 `\w`、ls、git 会把非 ASCII 字节转义成 `M-fM-~\M-^X` 一类形态。
+func shellEnv(cwd string) []string {
+	src := os.Environ()
+	out := make([]string, 0, len(src)+4)
+	for _, kv := range src {
+		switch {
+		case strings.HasPrefix(kv, "PWD="), strings.HasPrefix(kv, "OLDPWD="),
+			strings.HasPrefix(kv, "TERM="), strings.HasPrefix(kv, "COLORTERM="):
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "PWD="+cwd, "TERM=xterm-256color", "COLORTERM=truecolor")
+	if !hasAnyLocale(src) {
+		out = append(out, "LC_CTYPE=C.UTF-8")
+	}
+	return out
 }
