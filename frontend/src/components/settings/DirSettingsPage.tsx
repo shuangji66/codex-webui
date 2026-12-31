@@ -133,18 +133,6 @@ export function DirsPane() {
     }
   };
 
-  const handleSetCurrent = async (path: string) => {
-    try {
-      await apiPost("/api/workspaces/current", { path });
-      await loadAll();
-      // 同步到 store：侧栏分组高亮与新对话页的工作区胶囊都读 currentWorkspace。
-      await useAppStore.getState().loadWorkspaces();
-      notify("ok", `默认工作区已切到 ${path}`);
-    } catch (e) {
-      notify("err", (e as Error).message);
-    }
-  };
-
   const handleMkdir = async (parent: string) => {
     const name = window.prompt(`在 ${parent} 下新建文件夹（只输入名字）：`);
     if (!name || !name.trim()) return;
@@ -166,12 +154,7 @@ export function DirsPane() {
   return (
     <div className="mx-auto w-full max-w-2xl space-y-5">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-[15px] font-semibold text-ink">目录</h3>
-          <p className="mt-1 text-[11.5px] text-muted">
-            飞牛系统授权（trim_acl）决定应用能否真正读写 NAS 目录；工作区是本应用内的目录白名单。
-          </p>
-        </div>
+        <h3 className="text-[15px] font-semibold text-ink">目录</h3>
         <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10.5px] text-muted">
           {channel === "unix" ? "飞牛网关" : "TCP 直连"}
         </span>
@@ -208,9 +191,9 @@ export function DirsPane() {
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
           <div>
-            <div className="text-sm font-medium text-ink">飞牛系统授权（trim_acl）</div>
+            <div className="text-sm font-medium text-ink">飞牛系统授权</div>
             <div className="text-xs text-muted mt-0.5">
-              应用以独立用户身份运行，只有飞牛确认授权的目录，Codex 才能真正读写。
+              只有飞牛确认授权的目录，Codex 才能真正读写。
             </div>
           </div>
           <button
@@ -315,9 +298,9 @@ export function DirsPane() {
       {/* 二、工作区白名单 */}
       <section className="space-y-2.5">
         <div>
-          <div className="text-sm font-medium text-ink">工作区（应用内目录白名单）</div>
+          <div className="text-sm font-medium text-ink">工作区</div>
           <div className="text-xs text-muted mt-0.5">
-            新建对话默认使用「当前工作区」；侧栏按工作区分组显示会话。从工作区移除不会删除文件。
+            本应用内的目录白名单，用于侧栏分组。移除不会删除文件。
           </div>
         </div>
 
@@ -337,15 +320,6 @@ export function DirsPane() {
                 <div className="text-[11px] text-muted mono truncate mt-0.5">{w.path}</div>
               </div>
               <div className="flex items-center gap-3 shrink-0 text-xs">
-                {w.path !== currentWs && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSetCurrent(w.path)}
-                    className="text-brand hover:underline"
-                  >
-                    设为当前
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => void handleRemoveWs(w.path)}
