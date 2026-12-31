@@ -123,6 +123,12 @@ const BUILTIN_CARDS: Array<{ name: string; title: string; summary: string; desc:
   },
 ];
 
+const BUILTIN_BRIEF: Record<string, string> = {
+  "codexwebui-browser": "网页浏览、点击与截图",
+  "codexwebui-office": "Office 文档生成与转换",
+  "codexwebui-web": "联网搜索与网页抓取",
+};
+
 const AUTH_LABEL: Record<string, string> = {
   oAuth: "已授权",
   notLoggedIn: "需要授权",
@@ -337,8 +343,12 @@ export function McpPage() {
                 {authLabel}
               </span>
             )}
+          </div>
+
+          {/* 操作行：探测 / 授权 / 编辑 / 删除与右侧启停开关同一行；不展示命令或路径。 */}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {!readonly && (
-              <span className="ml-auto flex items-center gap-1">
+              <>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -372,9 +382,6 @@ export function McpPage() {
                     登出
                   </Button>
                 )}
-                {/* 内置服务（本应用自己维护的浏览器 / Office）只留探测与启停：
-                    配置由后端每次启动写回，改完下次启动又变回去、删掉下次启动又长出来。
-                    想临时关掉用「停用」（写 enabled=false，重启后保持）。 */}
                 {!srv.builtin && (
                   <Button
                     size="sm"
@@ -395,21 +402,20 @@ export function McpPage() {
                     <IconTrash size={12} />
                   </Button>
                 )}
-              </span>
+              </>
             )}
-          </div>
-
-          <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[11px] text-muted">
-              {summarize(srv)}
+            <span className="min-w-0 flex-1 truncate text-[11px] text-faint">
+              {srv.builtin ? BUILTIN_BRIEF[srv.name] ?? "" : safeSummary(srv)}
             </span>
             {!readonly && (
-              <Switch
-                checked={srv.enabled}
-                disabled={busy}
-                label={srv.enabled ? `停用 ${srv.name}` : `启用 ${srv.name}`}
-                onChange={(next) => void setEnabled(srv.name, next)}
-              />
+              <span className="shrink-0">
+                <Switch
+                  checked={srv.enabled}
+                  disabled={busy}
+                  label={srv.enabled ? `停用 ${srv.name}` : `启用 ${srv.name}`}
+                  onChange={(next) => void setEnabled(srv.name, next)}
+                />
+              </span>
             )}
           </div>
 
@@ -801,4 +807,12 @@ function runtimeLabel(status: string): string {
     default:
       return status;
   }
+}
+
+/** 卡片摘要：内置服务只显示功能简述；stdio 命令是绝对路径时只显示程序名，不暴露路径。 */
+function safeSummary(srv: McpServer): string {
+  if (srv.type !== "stdio") return summarize(srv);
+  const cmd = (srv.command ?? "").split("/").pop() || srv.command || "";
+  const args = (srv.args ?? []).filter((a) => !a.startsWith("/"));
+  return [cmd, ...args].filter(Boolean).join(" ");
 }

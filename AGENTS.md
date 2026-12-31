@@ -411,6 +411,8 @@ frontend/
 - Vite 8 + Tailwind v4 + zustand 5.1 + `@trimjs/web-app` ^0.7.0。
 - 测试：`npx vitest run --environment node` + `npm run type-check`（`tsc --noEmit`）。
 
+**UI 设计硬规矩：界面上禁止出现文件系统路径（文件路径、目录路径、二进制可执行路径等），唯一例外是面包屑导航（breadcrumbs）**（表单输入框本身需要用户填路径的除外，但列表/卡片/标题/摘要/说明文字一律不展示路径串）。例如 MCP 列表卡不摊 command 可执行文件路径、只显示名称/类型/状态/说明与操作。
+
 ## 6. Git 约定
 
 - **没有明确指示，禁止开分支**（也禁止新建 worktree / 切换分支）：直接在当前分支 `main` 上提交。
