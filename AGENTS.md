@@ -295,8 +295,12 @@ frontend/
     - **`codexwebui-web`（子命令 `mcp-web`，`cmd/codexwebui/mcpweb.go`）**：提供 `web_search` /
       `web_fetch`，移植自 ccweb（`internal/search` DeepSeek 优先 + Bing/DuckDuckGo 免费兜底；
       `internal/fetch` 直连抓取 + SSRF 拦截，配置在 `settings.json` 的 `searchBaseUrl` /
-      `searchApiKey` / `searchCount` / `searchBingMarket`，接口 `/api/search*`）。配置带
-      `default_tools_approval_mode: "approve"`（搜索抓取不弹审批）。
+      `searchApiKey` / `searchCount` / `searchBingMarket`，接口 `/api/search*`）。
+    - **三条内置 MCP 配置都带 `default_tools_approval_mode: "approve"`**：否则 codex 对 MCP 工具
+      审批走 elicitation（`mcpServer/elicitation/request`），弹「Allow tool?」。前端
+      `lib/approval.ts` 对**无字段空表单**的 elicitation 必须给「允许」（回
+      `{action:"accept", content:{}}`，MCP 工具确认表单不需要输入字段），只有带字段表单
+      才只给拒绝/取消。
     - **原生 `web_search` 固定禁用**：第三方网关（如 wb2api）执行托管 `web_search` 后不把结果
       回传给 codex，界面没工具卡、上下文历史里也没有结果；且 codex 在 thread 创建时固化
       该配置（之后 resume 传 `config.web_search="disabled"` 也降不下来）。所以：

@@ -4,7 +4,7 @@
 //   - item/commandExecution/requestApproval → 命令块（bg-cmd + 绿字）+ 目录/原因/网络
 //   - item/fileChange/requestApproval        → 标题 + 写入根目录/原因
 //   - item/permissions/requestApproval       → 文件系统条目 + 网络 + 原始权限 JSON
-//   - mcpServer/elicitation/request          → 说明 + 链接（只能拒绝/取消，不收表单）
+//   - mcpServer/elicitation/request          → 允许（空表单确认）/ 拒绝 / 取消
 //
 // 模型提问（item/tool/requestUserInput）**不在这里**：见 AskPanel（它不是审批）。
 import { useState } from "react";

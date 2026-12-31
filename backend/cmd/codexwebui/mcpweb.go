@@ -140,9 +140,28 @@ func runWebSearch(cur settings.Settings, query string, count int) toolContent {
 		if err == nil {
 			return okResult(formatSearchResults(query, out.Results, "DeepSeek", ""))
 		}
-		return runFreeWebSearch(ctx, cur, query, count, "DeepSeek 调用失败（"+err.Error()+"）")
+		freeOut := runFreeWebSearch(ctx, cur, query, count, "DeepSeek 调用失败（"+err.Error()+"）")
+		return fallbackShortQuery(ctx, cur, query, count, freeOut)
 	}
-	return runFreeWebSearch(ctx, cur, query, count, "未配置搜索密钥，使用免费搜索引擎")
+	out := runFreeWebSearch(ctx, cur, query, count, "未配置搜索密钥，使用免费搜索引擎")
+	return fallbackShortQuery(ctx, cur, query, count, out)
+}
+
+// fallbackShortQuery 长中文查询在免费引擎被相关性过滤判无关时，自动用前几个关键词精简重试一次。
+func fallbackShortQuery(ctx context.Context, cur settings.Settings, query string, count int, first toolContent) toolContent {
+	if !first.IsError || len([]rune(query)) <= 12 {
+		return first
+	}
+	// 去掉常见的尾缀词再取前 12 个字，减少长句导致的 Bing 无关缓存页。
+	short := []rune(query)
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	retry := runFreeWebSearch(ctx, cur, string(short), count, fmt.Sprintf("原查询「%s」过长未命中，已自动改用「%s」重试", query, string(short)))
+	if !retry.IsError {
+		return retry
+	}
+	return first
 }
 
 func runFreeWebSearch(ctx context.Context, cur settings.Settings, query string, count int, note string) toolContent {

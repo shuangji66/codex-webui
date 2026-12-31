@@ -74,7 +74,7 @@ describe("ApprovalPanel", () => {
     expect(html).not.toContain("role=\"dialog\" aria-label=\"模型提问\"");
   });
 
-  it("MCP elicitation 只给拒绝 / 取消", () => {
+  it("MCP elicitation 空表单给「允许 / 拒绝 / 取消」", () => {
     const html = renderToStaticMarkup(
       <ApprovalPanel
         approval={pa("mcpServer/elicitation/request", { serverName: "fs", message: "允许读目录？" })}
@@ -86,6 +86,7 @@ describe("ApprovalPanel", () => {
     expect(html).toContain("拒绝");
     expect(html).toContain("取消");
     expect(html).not.toContain("允许一次");
+    expect(html).toContain("允许");
   });
 });
 

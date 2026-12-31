@@ -69,10 +69,17 @@ describe("approvalOptions", () => {
     expect(opts[0].result).toEqual({ answers: {} });
   });
 
-  it("MCP elicitation 只能拒绝 / 取消（不收表单内容）", () => {
-    const opts = approvalOptions(pa("mcpServer/elicitation/request", { serverName: "fs" }));
-    expect(opts.map((o) => o.label)).toEqual(["拒绝", "取消"]);
-    expect(opts.map((o) => o.result)).toEqual([{ action: "decline" }, { action: "cancel" }]);
+  it("MCP elicitation 空表单（MCP 工具确认）给「允许 / 拒绝 / 取消」，带字段表单只给拒绝/取消", () => {
+    const emptyForm = approvalOptions(pa("mcpServer/elicitation/request", {
+      serverName: "fs", mode: "form", message: "Allow?", requestedSchema: { type: "object", properties: {} },
+    }));
+    expect(emptyForm.map((o) => o.label)).toEqual(["允许", "拒绝", "取消"]);
+    expect(emptyForm[0].result).toEqual({ action: "accept", content: {} });
+
+    const withFields = approvalOptions(pa("mcpServer/elicitation/request", {
+      serverName: "fs", mode: "form", requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+    }));
+    expect(withFields.map((o) => o.label)).toEqual(["拒绝", "取消"]);
   });
 });
 
