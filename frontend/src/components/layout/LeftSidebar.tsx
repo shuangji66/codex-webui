@@ -155,6 +155,12 @@ export function LeftSidebar({
     { key: "hooks" as const, label: "Hooks", icon: (size: number) => <IconHook size={size} /> },
   ];
 
+  // 功能区入口：点一下打开整页，再点同一个入口回到对话（对齐 ccweb 的
+  // `setView(prev => prev === key ? null : key)`）。
+  const toggleFeature = (key: (typeof features)[number]["key"]) => {
+    setView(view === key ? "chat" : key);
+  };
+
   const wsNameOf = (cwd: string | undefined): string => {
     const p = workspaceFor(cwd, workspaces);
     if (!p) return "其他对话";
@@ -487,11 +493,12 @@ export function LeftSidebar({
           <button
             key={f.key}
             type="button"
-            onClick={() => setView(f.key)}
+            onClick={() => toggleFeature(f.key)}
             className={`mt-2 flex h-9 w-9 items-center justify-center rounded-lg hover:bg-panel-strong ${
               view === f.key ? "bg-panel-strong text-ink" : "text-muted hover:text-ink"
             }`}
             aria-label={f.label}
+            aria-current={view === f.key ? "page" : undefined}
             title={f.label}
           >
             {f.icon(18)}
@@ -572,8 +579,9 @@ export function LeftSidebar({
                 <button
                   type="button"
                   data-active={active ? "true" : undefined}
+                  aria-current={active ? "page" : undefined}
                   onClick={() => {
-                    setView(f.key);
+                    toggleFeature(f.key);
                     onCloseMobile?.();
                   }}
                   className={`side-row min-w-0 flex-1 ${

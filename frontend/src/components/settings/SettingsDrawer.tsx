@@ -114,7 +114,16 @@ export function SettingsDrawer({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[1px] md:p-6">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[1px] md:p-6"
+      // 点弹窗外部（遮罩本身）关闭（对齐 ccweb 的 Dialog closeOnBackdrop）。
+      // 用 `e.target === e.currentTarget` 判「点在遮罩上」：面板是它唯一的子节点，
+      // 点在面板内不会命中；挂到 body 的 Portal（菜单等）冒泡上来时 target 也不是它。
+      // 用 mousedown 而不是 click：在面板里拖选文字、松手落在遮罩上不该关掉弹窗。
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-canvas shadow-xl md:h-[82vh] md:max-h-[84vh] md:max-w-[900px] md:rounded-2xl md:border md:border-line">
         {/* 标题栏 */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">

@@ -1,5 +1,5 @@
 import { useAppStore } from "../../store/useAppStore";
-import { IconPanel } from "../common/Icons";
+import { IconClose, IconPanel } from "../common/Icons";
 import { presetLabel } from "../../lib/permissionPresets";
 
 // TopBar 对齐 ccweb：56px 高、bg-canvas（与主区同色，只画底边线）、左侧标题 + 模式胶囊、右侧图标按钮。
@@ -7,6 +7,10 @@ import { presetLabel } from "../../lib/permissionPresets";
 // 侧栏的收起/展开开关只在左侧栏自己的品牌行里（对齐 ccweb）：桌面收起后侧栏变成
 // 64px 图标栏，点品牌 Mark 展开；页头再摆一颗同一个图标只会让人分不清。移动端
 // 抽屉入口（md:hidden）保留。
+//
+// 功能区整页（模型 / MCP / 技能 / Hooks）打开时右侧换成一枚「关闭功能页」：
+// 右侧栏在这些页里本来就不显示（见 App 的 columns 计算），留一颗开关只会点了没反应；
+// 关闭即回到对话（对齐 ccweb 的 PageShell onClose → setView(null)）。
 export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => void }) {
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
@@ -14,9 +18,11 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
   const rightOpen = useAppStore((s) => s.rightOpen);
   const toggleRight = useAppStore((s) => s.toggleRight);
   const view = useAppStore((s) => s.view);
+  const setView = useAppStore((s) => s.setView);
 
   const conv = conversations.find((c) => c.id === activeId) || null;
   const snap = conv?.threadId ? byThread[conv.threadId]?.snapshot : null;
+  const feature = view !== "chat";
 
   const title =
     view !== "chat"
@@ -54,18 +60,32 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
       </div>
 
       <div className="flex items-center gap-1">
-        <button
-          type="button"
-          onClick={() => toggleRight()}
-          title="右侧工作区面板"
-          className={`rounded-lg p-1.5 ${
-            rightOpen
-              ? "bg-panel-strong text-ink"
-              : "text-muted hover:bg-black/5 hover:text-ink"
-          }`}
-        >
-          <IconPanel size={17} />
-        </button>
+        {feature ? (
+          <button
+            type="button"
+            onClick={() => setView("chat")}
+            title="回到对话"
+            aria-label="关闭功能页"
+            className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          >
+            <IconClose size={17} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => toggleRight()}
+            title="右侧工作区面板"
+            aria-label={rightOpen ? "收起右侧栏" : "打开右侧栏"}
+            aria-pressed={rightOpen}
+            className={`rounded-lg p-1.5 ${
+              rightOpen
+                ? "bg-panel-strong text-ink"
+                : "text-muted hover:bg-black/5 hover:text-ink"
+            }`}
+          >
+            <IconPanel size={17} />
+          </button>
+        )}
       </div>
     </header>
   );
