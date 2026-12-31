@@ -11,6 +11,8 @@ import {
   api,
   apiGet,
   apiPost,
+  loginAccess,
+  logoutAccess,
   setToken,
   getToken,
   type ConversationOpenResp,
@@ -19,6 +21,7 @@ import {
   type ModelListResp,
   type SendResp,
   type Settings,
+  type SettingsPatch,
 } from "../lib/api";
 import { applyEvent, applySnapshot, type ThreadState } from "./threadState";
 import { wsUrl } from "../lib/runtime";
@@ -66,8 +69,11 @@ export interface AppState {
 
   // 动作
   bootstrap: () => Promise<void>;
+  loadInfo: () => Promise<void>;
   login: (password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
+  /** 局部更新设置（POST /api/settings），成功后回最新的脱敏设置。 */
+  saveSettings: (patch: SettingsPatch) => Promise<Settings>;
   loadConversations: () => Promise<void>;
   loadWorkspaces: () => Promise<void>;
   /** 进入草稿态新对话页（不预建后端会话，首条消息才落一条）。 */
@@ -177,7 +183,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const info = await apiGet<InfoResp>("/api/info");
       set({ info });
       setFnosAppName(info.trimApp);
-      if (info.authRequired && !info.authorized && !getToken()) {
+      // /api/info 免鉴权、如实回 authorized：要密码但这次请求没带有效凭据 → 登录页。
+      // （本地存的 token 可能已过期/改密码后失效，不能只看「有没有存 token」。）
+      if (info.authRequired && !info.authorized) {
         set({ needsLogin: true });
         return;
       }
@@ -230,17 +238,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().openNewChatDraft();
   },
 
+  loadInfo: async () => {
+    try {
+      set({ info: await apiGet<InfoResp>("/api/info") });
+    } catch {
+      // 忽略：下次 bootstrap 会再拉
+    }
+  },
+
   login: async (password: string) => {
-    const res = await apiPost<{ token: string }>("/api/auth/login", { password });
-    setToken(res.token);
+    const token = await loginAccess(password);
+    setToken(token);
     set({ needsLogin: false });
     await get().bootstrap();
   },
 
-  logout: () => {
+  logout: async () => {
+    await logoutAccess();
     setToken("");
     set({ needsLogin: true });
     window.location.reload();
+  },
+
+  saveSettings: async (patch: SettingsPatch) => {
+    return apiPost<Settings>("/api/settings", patch);
   },
 
   loadConversations: async () => {

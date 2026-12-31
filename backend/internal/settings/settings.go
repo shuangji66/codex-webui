@@ -1,13 +1,39 @@
-// Package settings 是服务端配置存储（JSON 文件），以及环境变量读取。
+// Package settings 是服务端配置存储（JSON 文件）。
 package settings
 
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
+
+	"codexwebui/backend/internal/authz"
 )
+
+// 端口访问（TCP 直连通道）的默认值与边界。与 ccweb 保持一致。
+const (
+	// DefaultTCPPort 是端口访问的默认端口。设置页可改，保存后立即换监听。
+	DefaultTCPPort = 3141
+	// MinTCPPort / MaxTCPPort 是端口范围。下限取 1025：1024 及以下是特权端口，
+	// 普通应用用户绑不上，前端先挡住，不用等后端返回 permission denied。
+	MinTCPPort = 1025
+	MaxTCPPort = 65535
+
+	// 登录会话有效期（小时）：12–72，步进 12，默认 24。
+	DefaultLoginTTLHours = 24
+	MinLoginTTLHours     = 12
+	MaxLoginTTLHours     = 72
+	StepLoginTTLHours    = 12
+)
+
+// ValidTCPPort 判断端口是否在可监听范围内。
+func ValidTCPPort(port int) bool { return port >= MinTCPPort && port <= MaxTCPPort }
+
+// ValidLoginTTLHours 判断登录有效期是否在可设范围内。
+func ValidLoginTTLHours(h int) bool { return h >= MinLoginTTLHours && h <= MaxLoginTTLHours }
 
 // Settings 是持久化到 settings.json 的配置。
 type Settings struct {
@@ -24,16 +50,24 @@ type Settings struct {
 	// DefaultSandbox / DefaultApprovalPolicy 是默认权限（两维）。
 	DefaultSandbox        string `json:"defaultSandbox,omitempty"`
 	DefaultApprovalPolicy string `json:"defaultApprovalPolicy,omitempty"`
-	// AccessPasswordHash 是访问密码的 PBKDF2 摘要（空 = 免密）。
-	AccessPasswordHash string `json:"accessPasswordHash,omitempty"`
-	// AccessPasswordSalt 是盐（base64）。
-	AccessPasswordSalt string `json:"accessPasswordSalt,omitempty"`
 	// AllowedRoots 是允许访问的目录围栏（空 = 不限制，本机自托管默认不限制）。
 	AllowedRoots []string `json:"allowedRoots,omitempty"`
 	// ProviderModels 是自定义模型提供商（config.toml 的 [model_providers.*]）下的模型配置。
 	// codex 的 model/list 只认内置目录，第三方模型要靠本应用写 model_catalog_json 声明元数据
 	// （上下文窗口 / 图片输入 / 推理档位），所以这里存完整配置而不是只有 id；键是 provider id。
 	ProviderModels map[string][]ProviderModel `json:"providerModels,omitempty"`
+
+	// TCPEnabled 是「端口访问」开关：默认关闭，开启后才监听 TCP 端口。
+	// 开启必须已设置访问密码（空密码的端口访问等于把 shell 敞开）。
+	TCPEnabled bool `json:"tcpEnabled"`
+	// TCPPort 是端口访问监听的端口（1025–65535，默认 3141）。
+	TCPPort int `json:"tcpPort"`
+	// TCPPasswordHash / TCPPasswordSalt 是访问密码的 PBKDF2 摘要与盐（base64）。
+	// 空 = 从未设置过访问密码。**明文永不落盘，摘要也永不回传前端**。
+	TCPPasswordHash string `json:"tcpPasswordHash,omitempty"`
+	TCPPasswordSalt string `json:"tcpPasswordSalt,omitempty"`
+	// LoginTTLHours 是 TCP 登录会话的有效期（小时，12–72，默认 24）。
+	LoginTTLHours int `json:"loginTtlHours"`
 }
 
 // ProviderModel 是自定义提供商下一个模型的配置（「模型」页的模型行）。
@@ -62,6 +96,62 @@ func (m *ProviderModel) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// Public 是对外（GET /api/settings）返回的脱敏视图：密码只回「是否已设置」。
+type Public struct {
+	CodexBinary           string   `json:"codexBinary,omitempty"`
+	CodexHome             string   `json:"codexHome,omitempty"`
+	DefaultCwd            string   `json:"defaultCwd,omitempty"`
+	DefaultModel          string   `json:"defaultModel,omitempty"`
+	DefaultProvider       string   `json:"defaultProvider,omitempty"`
+	DefaultEffort         string   `json:"defaultEffort,omitempty"`
+	DefaultSandbox        string   `json:"defaultSandbox,omitempty"`
+	DefaultApprovalPolicy string   `json:"defaultApprovalPolicy,omitempty"`
+	AllowedRoots          []string `json:"allowedRoots,omitempty"`
+	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
+	TCPEnabled     bool `json:"tcpEnabled"`
+	TCPPort        int  `json:"tcpPort"`
+	TCPPasswordSet bool `json:"tcpPasswordSet"`
+	LoginTTLHours  int  `json:"loginTtlHours"`
+}
+
+// Patch 是设置写入的局部更新入参：nil = 不改该字段。
+//
+// TCPPassword 只在设置了非空值时生效（明文，不落盘，只存摘要）；
+// 留空表示沿用已保存的密码。
+type Patch struct {
+	CodexBinary           *string   `json:"codexBinary"`
+	CodexHome             *string   `json:"codexHome"`
+	DefaultCwd            *string   `json:"defaultCwd"`
+	DefaultModel          *string   `json:"defaultModel"`
+	DefaultProvider       *string   `json:"defaultProvider"`
+	DefaultEffort         *string   `json:"defaultEffort"`
+	DefaultSandbox        *string   `json:"defaultSandbox"`
+	DefaultApprovalPolicy *string   `json:"defaultApprovalPolicy"`
+	AllowedRoots          *[]string `json:"allowedRoots"`
+
+	TCPEnabled    *bool   `json:"tcpEnabled"`
+	TCPPort       *int    `json:"tcpPort"`
+	TCPPassword   *string `json:"tcpPassword"`
+	LoginTTLHours *int    `json:"loginTtlHours"`
+}
+
+// Normalize 把读取到的配置收敛到合法取值（手改配置 / 旧版本留下的坏值）。
+func (s *Settings) Normalize() {
+	if !ValidTCPPort(s.TCPPort) {
+		s.TCPPort = DefaultTCPPort
+	}
+	if s.LoginTTLHours == 0 {
+		s.LoginTTLHours = DefaultLoginTTLHours
+	}
+	if !ValidLoginTTLHours(s.LoginTTLHours) {
+		s.LoginTTLHours = DefaultLoginTTLHours
+	}
+	// 「开启但没有密码摘要」是坏配置：回落到关闭，别留一个免密的端口入口。
+	if s.TCPPasswordHash == "" || s.TCPPasswordSalt == "" {
+		s.TCPEnabled = false
+	}
+}
+
 // Store 是 settings.json 的读写包装。
 type Store struct {
 	path string
@@ -75,6 +165,7 @@ func Open(path string) (*Store, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			st.s.Normalize()
 			return st, nil
 		}
 		return nil, err
@@ -82,7 +173,30 @@ func Open(path string) (*Store, error) {
 	if err := json.Unmarshal(b, &st.s); err != nil {
 		return nil, err
 	}
+	st.migrateLegacy(b)
+	st.s.Normalize()
 	return st, nil
+}
+
+// migrateLegacy 把旧版本（还没有「端口访问」开关时）的访问密码字段搬过来：
+// accessPasswordHash/Salt → tcpPasswordHash/Salt，升级后原密码照常可用、不用重设。
+// 端口访问开关仍是关闭的（默认）——旧版本是「设了密码就要求登录」，语义不同，不自动开。
+func (st *Store) migrateLegacy(raw []byte) {
+	if st.s.TCPPasswordHash != "" || st.s.TCPPasswordSalt != "" {
+		return
+	}
+	var legacy struct {
+		Hash string `json:"accessPasswordHash"`
+		Salt string `json:"accessPasswordSalt"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return
+	}
+	if legacy.Hash == "" || legacy.Salt == "" {
+		return
+	}
+	st.s.TCPPasswordHash = legacy.Hash
+	st.s.TCPPasswordSalt = legacy.Salt
 }
 
 // Get 返回当前配置副本。
@@ -92,8 +206,34 @@ func (st *Store) Get() Settings {
 	return st.s
 }
 
-// Set 覆盖配置并落盘。
+// Public 返回脱敏后的配置视图（不含密码摘要）。
+func (st *Store) Public() Public {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.s.public()
+}
+
+func (s Settings) public() Public {
+	return Public{
+		CodexBinary:           s.CodexBinary,
+		CodexHome:             s.CodexHome,
+		DefaultCwd:            s.DefaultCwd,
+		DefaultModel:          s.DefaultModel,
+		DefaultProvider:       s.DefaultProvider,
+		DefaultEffort:         s.DefaultEffort,
+		DefaultSandbox:        s.DefaultSandbox,
+		DefaultApprovalPolicy: s.DefaultApprovalPolicy,
+		AllowedRoots:          s.AllowedRoots,
+		TCPEnabled:            s.TCPEnabled,
+		TCPPort:               s.TCPPort,
+		TCPPasswordSet:        s.TCPPasswordHash != "",
+		LoginTTLHours:         s.LoginTTLHours,
+	}
+}
+
+// Set 覆盖配置并落盘（先收敛非法取值）。
 func (st *Store) Set(s Settings) error {
+	s.Normalize()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.s = s
@@ -105,7 +245,109 @@ func (st *Store) Update(fn func(*Settings)) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	fn(&st.s)
+	st.s.Normalize()
 	return st.saveLocked()
+}
+
+// Apply 按 Patch 局部更新配置并落盘，返回脱敏后的新视图。
+//
+// 校验在这里做（不合法就**不落盘**）：端口越界、登录有效期越界、密码不合规、
+// 「开启端口访问但没有密码」一律返回错误。
+func (st *Store) Apply(p Patch) (Public, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	next := st.s
+	if p.CodexBinary != nil {
+		next.CodexBinary = *p.CodexBinary
+	}
+	if p.CodexHome != nil {
+		next.CodexHome = *p.CodexHome
+	}
+	if p.DefaultCwd != nil {
+		next.DefaultCwd = *p.DefaultCwd
+	}
+	if p.DefaultModel != nil {
+		next.DefaultModel = *p.DefaultModel
+	}
+	if p.DefaultProvider != nil {
+		next.DefaultProvider = *p.DefaultProvider
+	}
+	if p.DefaultEffort != nil {
+		next.DefaultEffort = *p.DefaultEffort
+	}
+	if p.DefaultSandbox != nil {
+		next.DefaultSandbox = *p.DefaultSandbox
+	}
+	if p.DefaultApprovalPolicy != nil {
+		next.DefaultApprovalPolicy = *p.DefaultApprovalPolicy
+	}
+	if p.AllowedRoots != nil {
+		next.AllowedRoots = *p.AllowedRoots
+	}
+	if p.TCPEnabled != nil {
+		next.TCPEnabled = *p.TCPEnabled
+	}
+	if p.TCPPort != nil {
+		if !ValidTCPPort(*p.TCPPort) {
+			return Public{}, fmt.Errorf("TCP 端口必须在 %d–%d 之间", MinTCPPort, MaxTCPPort)
+		}
+		next.TCPPort = *p.TCPPort
+	}
+	if p.TCPPassword != nil && *p.TCPPassword != "" {
+		hash, salt, err := authz.HashPassword(*p.TCPPassword)
+		if err != nil {
+			return Public{}, fmt.Errorf("访问密码不符合要求：%w", err)
+		}
+		next.TCPPasswordHash = hash
+		next.TCPPasswordSalt = salt
+	}
+	if p.LoginTTLHours != nil {
+		if !ValidLoginTTLHours(*p.LoginTTLHours) {
+			return Public{}, fmt.Errorf("登录有效期必须在 %d–%d 小时之间", MinLoginTTLHours, MaxLoginTTLHours)
+		}
+		next.LoginTTLHours = *p.LoginTTLHours
+	}
+	if next.TCPEnabled && next.TCPPasswordHash == "" {
+		return Public{}, errors.New("开启端口访问前请先设置访问密码")
+	}
+	next.Normalize()
+
+	prev := st.s
+	st.s = next
+	if err := st.saveLocked(); err != nil {
+		st.s = prev
+		return Public{}, err
+	}
+	return next.public(), nil
+}
+
+// TCPAccess 返回「端口访问是否开启」与访问密码摘要（hash、salt）。
+func (st *Store) TCPAccess() (enabled bool, hash, salt string) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.s.TCPEnabled, st.s.TCPPasswordHash, st.s.TCPPasswordSalt
+}
+
+// TCPPort 返回设置里要求的端口（非法值回落默认）。
+func (st *Store) TCPPort() int {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if !ValidTCPPort(st.s.TCPPort) {
+		return DefaultTCPPort
+	}
+	return st.s.TCPPort
+}
+
+// LoginTTL 返回当前登录会话的有效期。
+func (st *Store) LoginTTL() time.Duration {
+	st.mu.RLock()
+	hours := st.s.LoginTTLHours
+	st.mu.RUnlock()
+	if !ValidLoginTTLHours(hours) {
+		hours = DefaultLoginTTLHours
+	}
+	return time.Duration(hours) * time.Hour
 }
 
 func (st *Store) saveLocked() error {

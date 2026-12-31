@@ -20,9 +20,12 @@ make release      # -s -w 发布构建
 前端开发联调：
 
 ```bash
-CODEX_BINARY=/path/to/codex ./bin/codex-webui -addr 127.0.0.1:8787   # 终端 1
-cd frontend && npm run dev                                        # 终端 2（5173 端口，已配 /api 与 /ws 代理）
+CODEX_BINARY=/path/to/codex ./bin/codex-webui -addr 127.0.0.1:8787   # 终端 1（-addr 是调试通道，只绑回环、免访问密码）
+cd frontend && npm run dev                                        # 终端 2（5173 端口，已配 /api 与 /ws 代理到 8787）
 ```
+
+不传 `-addr` 时进程**不开任何 TCP 入口**（只有 unix socket，如果设了 `-sock`）；
+端口访问要在「设置 → 访问」里开启（默认关闭，须先设访问密码）。
 
 ## 2. 分层与目录
 
@@ -39,7 +42,7 @@ backend/
     trimapi/            飞牛 apiscope unix socket 客户端（查/撤用户授权目录，token 现读）
     workspace/          工作区白名单（workspaces.json）+ 可写探测（落临时文件再删）
     hub/                topic=threadID 的订阅广播；队列满的客户端直接踢掉
-    authz/              访问密码 PBKDF2 摘要 + HMAC 令牌（零第三方依赖）
+    authz/              访问密码 PBKDF2 摘要 + 登录会话（落盘）+ 登录限流（零第三方依赖）
     settings/           settings.json 原子读写
     wsframe/            最小 WebSocket（RFC 6455）帧编解码
     fsapi/  gitctl/  terminal/   右侧栏文件/Git/PTY（不依赖 codex，也不碰 HTTP）
@@ -132,16 +135,35 @@ frontend/
 
 1. **uid 只认 `unix` 通道的 `X-Trim-Userid`**：`ChannelHandler(ChannelUnix, base)` 包装的请求才允许读这个头；
    TCP 通道一律拒收（防伪造他人 uid）。未经过 `ChannelHandler` 的直接单测调用默认视为 `tcp`。
-2. **unix 通道免访问密码、TCP 通道按密码鉴权**（`Server.authorized`）。
-   - **子路径（baseurl）来自环境变量**：`CODEXWEBUI_BASEURL` > `BASEURL`（`-baseurl` 仅显式传入时覆盖）；
-     `normalizeBaseURL` 统一补前导 `/`、去尾斜杠，`/` 与空串都归一为无前缀。unix socket 路径同理读
-     `CODEXWEBUI_SOCK` / `ADMIN_SOCK`。
-3. **前端所有请求走 `apiUrl()` / `wsUrl()`**（`lib/runtime.ts`，读 `<base href>`），
+2. **三条通道，鉴权规则按通道判定**（`Server.authorized` → `authz.Guard.Check`）：
+   - `unix`（`-sock`，飞牛网关反代）：免访问密码，信任网关注入的 `X-Trim-Userid`；
+   - `tcp`（「设置 → 访问」的**端口访问**）：**默认关闭**，开启后必须用访问密码登录
+     （单个密码，无用户名；PBKDF2 摘要落盘，登录换会话令牌，会话表落盘 `access_sessions.json`，
+     重启不踢人；改密码让旧会话立刻失效）；**只监听 IPv4**（`gateway.TCPListenHost = 0.0.0.0`，
+     `net.Listen("tcp4", …)`，别改回双栈 `:port`）；开关/端口/密码/登录有效期（12–72h，默认 24）
+     都在设置页里改，保存时**先真的 bind 一次再落盘**（被占用就 400、不落盘、旧监听不受影响）；
+   - `debug`（`-addr` / `CODEXWEBUI_DEBUG_ADDR`，默认关闭）：**只绑回环、免访问密码**，
+     给本机排障与前端联调用；`gateway.NormalizeDebugAddr` 把非回环地址改写成 `127.0.0.1`，
+     `ListenDebug` 再拒一次非回环地址，且请求的 `Host` 必须是回环（防 DNS rebinding）。
+   - `tcp` 与 `debug` 通道都过 `originAllowed` 跨源围栏（`unix` 不做，Host 会被网关改写）。
+   - 登录失败按来源 IP 限流（`authz.LoginLimiter`，5 次 / 15 分钟 → 锁 1 分钟），
+     同时最多 2 个并发 PBKDF2 校验（`loginSem`），防止拿到端口的人打满 CPU。
+3. **`/api/info` 免鉴权**（登录页要先读它才知道要不要登录），但如实回 `authRequired` /
+   `authorized` / `authMode`（按通道算）；业务接口一律 `s.authorized(r)` 把关。
+4. **`/api/settings` 是局部更新**（`settings.Patch`，nil 字段不改）+ **脱敏视图**
+   （`settings.Public`：密码只回 `tcpPasswordSet`，摘要/明文永不回传）。前端各设置页
+   只发自己改动的字段——整份回发会把「端口访问」那几项一起带上、触发多余的监听调整。
+5. **旧版访问密码字段迁移**：`accessPasswordHash/Salt` 读入时搬进 `tcpPasswordHash/Salt`
+   （用户原密码照常可用），端口访问开关仍是关闭的。
+6. **子路径（baseurl）来自环境变量**：`CODEXWEBUI_BASEURL` > `BASEURL`（`-baseurl` 仅显式传入时覆盖）；
+   `normalizeBaseURL` 统一补前导 `/`、去尾斜杠，`/` 与空串都归一为无前缀。unix socket 路径同理读
+   `CODEXWEBUI_SOCK` / `ADMIN_SOCK`。
+7. **前端所有请求走 `apiUrl()` / `wsUrl()`**（`lib/runtime.ts`，读 `<base href>`），
    不准硬编码 `/api` 或裸 `location.host + "/ws"`，否则飞牛网关前缀下全部 404。
-4. **飞牛授权只能由用户确认**：后端 `trimapi` 只有 List / Remove，没有 Add；授予走前端
+8. **飞牛授权只能由用户确认**：后端 `trimapi` 只有 List / Remove，没有 Add；授予走前端
    `lib/fnos.ts` 的 `authorizeFnosDir` / `pickFnosDir`（宿主内 SDK 桥接，宿主外路由授权 `/callback`）。
    添加工作区遵循「能写就不申请」：先 `POST /api/fs/access` 落临时文件探测，写不进才弹授权。
-5. **回调页 `/callback` 不挂应用壳层**：`main.tsx` 用 `isAuthCallbackPath` 分流直接渲染 `AuthCallbackPage`。
+9. **回调页 `/callback` 不挂应用壳层**：`main.tsx` 用 `isAuthCallbackPath` 分流直接渲染 `AuthCallbackPage`。
 
 ## 5. 前端技术栈
 

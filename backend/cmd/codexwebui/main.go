@@ -1,9 +1,10 @@
 // codex-webui：把本地 codex CLI 包装成可视化 Web 控制台。
 //
 // 单 Go 二进制：后端拉起一个 `codex app-server` 子进程（stdio JSON-RPC），
-// 前端产物 go:embed 打进去，支持两条入口：
+// 前端产物 go:embed 打进去，支持三条入口（对齐 ccweb）：
 //   - unix socket（飞牛网关反代，前缀 baseurl，免访问密码，可信 X-Trim-Userid）
-//   - TCP 端口（直连，访问密码可选）
+//   - TCP 端口（「设置 → 访问」的端口访问：默认关闭，开启后须用访问密码登录，只监听 IPv4）
+//   - 调试通道（-addr，只绑回环、免访问密码，给本机排障与前端联调用）
 package main
 
 import (
@@ -43,7 +44,10 @@ func main() {
 	//   子路径：CODEXWEBUI_BASEURL > BASEURL（飞牛启动脚本注入的环境变量名）。
 	//   socket：CODEXWEBUI_SOCK > CODEXWEBUI_ADMIN_SOCK > ADMIN_SOCK。
 	// 只有显式传了 -baseurl / -sock 才覆盖环境变量（用 flag.Visit 区分「没传」和「传了空串」）。
-	addr := flag.String("addr", envOr("CODEXWEBUI_ADDR", "127.0.0.1:8787"), "TCP 监听地址")
+	// -addr 是**调试通道**（只绑回环、免访问密码）：默认关闭，开发联调时传
+	// `-addr 127.0.0.1:8787`。正式的端口访问由设置页管（默认关闭、要访问密码）。
+	addr := flag.String("addr", envOr("CODEXWEBUI_DEBUG_ADDR", envOr("CODEXWEBUI_ADDR", "")),
+		"调试通道监听地址（只绑回环，免访问密码；空 = 不开。开发联调用 -addr 127.0.0.1:8787）")
 	dataDir := flag.String("data-dir", envOr("CODEXWEBUI_DATA_DIR", defaultDataDir()), "数据目录")
 	codexBin := flag.String("codex-bin", envOr("CODEX_BINARY", ""), "codex 可执行文件路径")
 	sockPath := flag.String("sock", sockFromEnv(), "unix socket 监听路径（默认读 CODEXWEBUI_SOCK / ADMIN_SOCK 环境变量）")
@@ -71,7 +75,7 @@ func main() {
 	}
 }
 
-func run(addr, dataDir, codexBin, sockPath, baseURL string) error {
+func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	baseURL = normalizeBaseURL(baseURL)
 	// 旧版本在飞牛下默认把数据放在 ${TRIM_PKGVAR}/codex-webui/ 子目录里；现在统一收敛到
 	// ${TRIM_PKGVAR} 根目录。启动时做一次平滑迁移（只搬根目录还没有的条目，绝不覆盖）。
@@ -107,9 +111,12 @@ func run(addr, dataDir, codexBin, sockPath, baseURL string) error {
 	}
 	bin := resolveBin()
 
-	guard, err := authz.NewGuard(cfg.AccessPasswordHash, cfg.AccessPasswordSalt)
-	if err != nil {
-		return err
+	guard := authz.New()
+	// 登录会话表落盘：重启进程/升级应用不再把已登录的设备全部踢下线。
+	// 密码摘要与登录有效期由 gateway.New 现读设置接入（设置页可运行期改）。
+	// 读不出来（坏文件 / 权限）只记一条日志，用户重登一次即可，不阻塞启动。
+	if err := guard.SetSessionStore(filepath.Join(dataDir, "access_sessions.json")); err != nil {
+		log.Printf("读取登录会话表失败（已登录设备需要重新登录）: %v", err)
 	}
 
 	h := hub.New()
@@ -194,24 +201,37 @@ func run(addr, dataDir, codexBin, sockPath, baseURL string) error {
 	defer stopSig()
 
 	errCh := make(chan error, 2)
-	tcpEnabled := addr != "" && os.Getenv("CODEXWEBUI_TCP_OFF") != "1"
-	if tcpEnabled {
-		go func() {
-			ln, err := net.Listen("tcp", addr)
-			if err != nil {
-				errCh <- fmt.Errorf("TCP 监听 %s 失败: %w", addr, err)
-				return
-			}
-			httpSrv := &http.Server{Handler: srv.ChannelHandler(gateway.ChannelTCP, ""), ReadHeaderTimeout: 10 * time.Second}
-			go func() {
-				<-ctx.Done()
-				_ = httpSrv.Close()
-			}()
-			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				errCh <- err
-			}
-		}()
-		log.Printf("codex-webui %s 监听 tcp %s", version, addr)
+
+	// 端口访问（TCP 直连通道）：默认关闭，开启后才监听。绑定失败**不退出进程**：
+	// 用户还要进设置页改端口，失败原因记进 TCPStatus 给 /api/info 展示。
+	// 端口与开关都在设置页里改，保存时先真的 bind 一次再落盘。
+	if st.Get().TCPEnabled {
+		port := st.TCPPort()
+		if err := srv.ListenTCP(port); err != nil {
+			log.Printf("端口访问端口 %d 监听失败（可在「设置 → 访问」里改端口后重试）: %v", port, err)
+		} else {
+			log.Printf("codex-webui %s 端口访问监听 %s:%d", version, gateway.TCPListenHost, port)
+		}
+	}
+	defer srv.CloseTCP()
+
+	// 调试通道（-addr / CODEXWEBUI_ADDR）：只绑回环、免访问密码，给本机排障与
+	// 前端联调用（vite 代理指向 127.0.0.1:8787）。非回环地址会被改写成 127.0.0.1。
+	// CODEXWEBUI_TCP_OFF=1 时连调试通道也不开（飞牛启动脚本用它声明「不要任何 TCP 监听」）。
+	debugListening := false
+	if strings.TrimSpace(debugAddr) != "" && os.Getenv("CODEXWEBUI_TCP_OFF") != "1" {
+		norm, err := gateway.NormalizeDebugAddr(debugAddr)
+		if err != nil {
+			return fmt.Errorf("调试通道地址非法: %w", err)
+		}
+		if err := srv.ListenDebug(norm); err != nil {
+			log.Printf("调试通道 %s 监听失败: %v", norm, err)
+		} else {
+			actual, _ := srv.DebugStatus()
+			log.Printf("codex-webui %s 调试通道监听 http://%s/（仅回环、免访问密码）", version, actual)
+			debugListening = true
+		}
+		defer srv.CloseDebug()
 	}
 
 	if sockPath != "" {
@@ -231,15 +251,15 @@ func run(addr, dataDir, codexBin, sockPath, baseURL string) error {
 				<-ctx.Done()
 				_ = httpSrv.Close()
 			}()
-			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 				errCh <- err
 			}
 		}()
 		log.Printf("codex-webui %s 监听 unix socket %s（前缀 %s）", version, sockPath, baseURL)
 	}
 
-	if !tcpEnabled && sockPath == "" {
-		return errors.New("TCP 与 unix socket 都没监听")
+	if sockPath == "" && !debugListening && !st.Get().TCPEnabled {
+		return errors.New("没有任何入口在监听（unix socket / 端口访问 / 调试通道都未开启）")
 	}
 
 	select {

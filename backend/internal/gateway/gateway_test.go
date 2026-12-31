@@ -26,13 +26,9 @@ func newTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := authz.NewGuard("", "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	return New(Deps{
 		Settings:      st,
-		Guard:         g,
+		Guard:         authz.New(),
 		Manager:       manager.New(manager.Options{}),
 		Conversations: convs,
 	})
@@ -105,40 +101,42 @@ func TestSettingsGetAndPost(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 	rec2 := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec2, req2)
-	var st settings.Settings
+	var st settings.Public
 	if err := json.Unmarshal(rec2.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
 	if st.DefaultModel != "gpt-test" || st.DefaultSandbox != "read-only" {
 		t.Fatalf("设置未持久化: %+v", st)
 	}
+	// 其它字段（局部更新没带的）不能被抹掉。
+	if st.TCPPort != settings.DefaultTCPPort {
+		t.Fatalf("局部更新把 TCPPort 抹成了 %d", st.TCPPort)
+	}
 }
 
 func TestAuthRequiredBlocksUnauthenticated(t *testing.T) {
-	dir := t.TempDir()
-	hash, salt, err := authz.HashPassword("pw123")
-	if err != nil {
+	s := newTestServer(t)
+	// 开启端口访问（需要密码）：先在设置里存密码 + 打开开关。
+	pw := "pw123456"
+	if _, err := s.deps.Settings.Apply(settings.Patch{
+		TCPEnabled:  boolPtr(true),
+		TCPPassword: &pw,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
-		[]byte(`{"accessPasswordHash":"`+hash+`","accessPasswordSalt":"`+salt+`"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := settings.Open(filepath.Join(dir, "settings.json"))
-	g, _ := authz.NewGuard(hash, salt)
-	s := New(Deps{Settings: st, Guard: g, Manager: manager.New(manager.Options{})})
-
-	// 没带 token：401。
+	t.Cleanup(s.CloseTCP)
+	// 直接按 TCP 通道打请求：没带 token → 401。
+	h := s.ChannelHandler(ChannelTCP, "")
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/threads", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/threads", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("未登录应 401，实际 %d", rec.Code)
 	}
 
 	// 登录拿 token。
 	rec2 := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/auth/login",
-		bytes.NewBufferString(`{"password":"pw123"}`)))
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/auth/login",
+		bytes.NewBufferString(`{"password":"pw123456"}`)))
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("登录应成功: %d %s", rec2.Code, rec2.Body.String())
 	}
@@ -154,8 +152,17 @@ func TestAuthRequiredBlocksUnauthenticated(t *testing.T) {
 	req3 := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 	req3.Header.Set("Authorization", "Bearer "+loginResp.Token)
 	rec3 := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec3, req3)
+	h.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("带 token 应通过: %d", rec3.Code)
 	}
+
+	// unix 通道不受访问密码约束。
+	rec4 := httptest.NewRecorder()
+	s.ChannelHandler(ChannelUnix, "").ServeHTTP(rec4, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("unix 通道应免密: %d", rec4.Code)
+	}
 }
+
+func boolPtr(b bool) *bool { return &b }
