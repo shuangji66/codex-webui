@@ -28,6 +28,7 @@ import {
 } from "../common/Icons";
 import { cleanPath, workspaceIndexOf } from "../../lib/workspaces";
 import { baseName } from "../../lib/fsBrowse";
+import { useTouchLayout } from "../../lib/touchLayout";
 
 // Composer 对齐 ccweb 的输入框：
 //   - 一张大圆角卡片（bg-canvas + border-line + shadow-soft），顶部文本区，底部工具条；
@@ -37,6 +38,7 @@ import { baseName } from "../../lib/fsBrowse";
 //   - **工作区胶囊只在草稿页**（对话一旦建立 cwd 就绑定了，改它没有意义）；
 //     Plan 在工具条里，因为它是逐轮的参数（对齐 ccweb 把模式放工具条的做法）。
 export function Composer({ centered = false }: { centered?: boolean }) {
+  const touch = useTouchLayout();
   const [text, setText] = useState("");
   const [wsPicker, setWsPicker] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -119,6 +121,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const shownEffort = normalizeEffort(efforts, curEffort);
 
   const turns = snapshot?.turns ?? [];
+  const tokenTotal = snapshot?.tokenUsage?.tokenUsage?.total?.totalTokens;
   const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
   const isRunning = activeTurn != null || (snapshot?.status === "active" && turns.length > 0);
 
@@ -494,15 +497,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
         {card}
 
-        <div className="mt-1.5 flex justify-end px-1 text-[10.5px] text-faint">
-          <span className="mono shrink-0">
-            {(() => {
-              const tu = snapshot?.tokenUsage?.tokenUsage;
-              if (!tu?.total?.totalTokens) return "Enter 发送 · Shift+Enter 换行";
-              return `tokens ${tu.total.totalTokens.toLocaleString()}`;
-            })()}
-          </span>
-        </div>
+        {/* 触屏无物理键盘，Enter 提示没有意义；token 统计仍照常显示 */}
+        {(!touch || tokenTotal) && (
+          <div className="mt-1.5 flex justify-end px-1 text-[10.5px] text-faint">
+            <span className="mono shrink-0">
+              {tokenTotal ? `tokens ${tokenTotal.toLocaleString()}` : "Enter 发送 · Shift+Enter 换行"}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 浮层：添加菜单（贴输入卡上方、与它等宽，对齐 ccweb / DSH） / 工作区菜单 */}

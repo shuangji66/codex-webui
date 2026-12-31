@@ -25,6 +25,7 @@ import {
   type AskQuestion,
 } from "../../lib/askQuestion";
 import { clearAskProgress, loadAskProgress, saveAskProgress } from "../../lib/askDrafts";
+import { useTouchLayout } from "../../lib/touchLayout";
 import { IconAlert, IconChat, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp } from "../common/Icons";
 import { Button } from "../common/Button";
 import { Markdown } from "./Markdown";
@@ -60,6 +61,7 @@ function AskCard({
   onToggleCollapsed,
 }: Props & { questions: AskQuestion[] }) {
   const requestId = approvalKey(approval.requestId);
+  const touch = useTouchLayout();
   const [progress, setProgress] = useState(() => {
     const saved = loadAskProgress(requestId, questions);
     return saved ?? { index: 0, drafts: emptyAskDrafts(questions) };
@@ -267,9 +269,11 @@ function AskCard({
                   已跳过这题：提交时不会带上它，模型会按自己的判断继续。
                 </p>
               )}
-              <p className="pb-1 pt-1 text-[10px] text-faint">
-                Enter 下一题 / 提交，Shift+Enter 换行
-              </p>
+              {!touch && (
+                <p className="pb-1 pt-1 text-[10px] text-faint">
+                  Enter 下一题 / 提交，Shift+Enter 换行
+                </p>
+              )}
             </div>
           </div>
 
