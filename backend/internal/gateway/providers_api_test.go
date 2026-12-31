@@ -90,14 +90,15 @@ func (f *fakeCodexProviders) call(method string, params any) (json.RawMessage, e
 		id, _ := st["providerId"].(string)
 		if id == "" {
 			id = f.idFromName(fmt.Sprint(st["name"]))
-		} else if _, ok := f.props[id]; !ok {
+			// 0.180.0 实测：config/write 不接受不存在的 providerId；
+			// 新建时只能靠 name 推导出 id（本应用随后用 config/value/write 覆盖显示名）。
+			f.props[id] = map[string]any{"wire_api": "responses", "name": st["name"], "base_url": st["baseUrl"]}
+			return mustJSON(map[string]any{"provider": map[string]any{"id": id, "name": st["name"]}}), nil
+		}
+		if _, ok := f.props[id]; !ok {
 			return nil, fmt.Errorf("Unknown provider ID.")
 		}
 		fields := f.props[id]
-		if fields == nil {
-			fields = map[string]any{"wire_api": "responses"}
-			f.props[id] = fields
-		}
 		fields["name"] = st["name"]
 		fields["base_url"] = st["baseUrl"]
 		if k, ok := st["envKey"].(string); ok && k != "" {
@@ -126,28 +127,43 @@ func (f *fakeCodexProviders) call(method string, params any) (json.RawMessage, e
 			}
 			return mustJSON(map[string]any{"status": "ok"}), nil
 		}
-		parts := strings.SplitN(keyPath, ".", 3)
-		if len(parts) < 2 {
+		// keyPath 形如 model_providers."<id>"[.<field>]（点号在引号内时不能拆）。
+		rest := strings.TrimPrefix(keyPath, "model_providers.")
+		var id, field string
+		if strings.HasPrefix(rest, `"`) {
+			close := strings.Index(rest[1:], `"`)
+			if close < 0 {
+				return nil, fmt.Errorf("unexpected keyPath: %s", keyPath)
+			}
+			id = rest[1 : 1+close]
+			field = strings.TrimPrefix(rest[2+close:], ".")
+		} else {
+			parts := strings.SplitN(rest, ".", 2)
+			id = parts[0]
+			if len(parts) > 1 {
+				field = parts[1]
+			}
+		}
+		if id == "" {
 			return nil, fmt.Errorf("unexpected keyPath: %s", keyPath)
 		}
-		// keyPath 只有两段（model_providers.<id>）= 删整个提供商。
-		if len(parts) == 2 {
-			if _, ok := f.props[parts[1]]; !ok {
-				return nil, fmt.Errorf("unknown provider: %s", parts[1])
+		if field == "" {
+			if _, ok := f.props[id]; !ok {
+				return nil, fmt.Errorf("unknown provider: %s", id)
 			}
 			if p["value"] == nil {
-				delete(f.props, parts[1])
+				delete(f.props, id)
 			}
 			return mustJSON(map[string]any{"status": "ok"}), nil
 		}
-		fields := f.props[parts[1]]
+		fields := f.props[id]
 		if fields == nil {
-			return nil, fmt.Errorf("unknown provider: %s", parts[1])
+			return nil, fmt.Errorf("unknown provider: %s", id)
 		}
 		if p["value"] == nil {
-			delete(fields, parts[2])
+			delete(fields, field)
 		} else {
-			fields[parts[2]] = p["value"]
+			fields[field] = p["value"]
 		}
 		return mustJSON(map[string]any{"status": "ok"}), nil
 	}
@@ -379,15 +395,94 @@ func TestProviderWriteValidatesInput(t *testing.T) {
 		body string
 		want int
 	}{
-		{`{"name":"","baseUrl":"https://x/v1"}`, http.StatusBadRequest},
-		{`{"name":"X","baseUrl":""}`, http.StatusBadRequest},
+		{`{"providerId":"","name":"","baseUrl":"https://x/v1"}`, http.StatusBadRequest},
+		{`{"providerId":"","name":"X","baseUrl":""}`, http.StatusBadRequest},
 		{`{"providerId":"openai","name":"OpenAI","baseUrl":"https://x/v1"}`, http.StatusBadRequest},
+		{`{"providerId":"Bad Id","name":"X","baseUrl":"https://x/v1"}`, http.StatusBadRequest},
+		{`{"providerId":"-bad","name":"X","baseUrl":"https://x/v1"}`, http.StatusBadRequest},
 	}
 	for _, c := range cases {
 		rec := doReq(t, s, http.MethodPost, "/api/providers", c.body)
 		if rec.Code != c.want {
 			t.Fatalf("%s → %d，期望 %d（%s）", c.body, rec.Code, c.want, rec.Body.String())
 		}
+	}
+}
+
+func TestProviderCreateWithExplicitIDAndBlankName(t *testing.T) {
+	s, fake := newProviderTestServer(t)
+	// ID 与名称分开：id 由用户指定，名称留空跟随 id（codex 不接受新建时传
+	// 不存在的 providerId，所以后端先按 id 建、再用 config/value/write 覆盖 name）。
+	rec := doReq(t, s, http.MethodPost, "/api/providers",
+		`{"providerId":"my-gw","name":"","baseUrl":"https://x/v1"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("创建失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Provider providerView `json:"provider"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Provider.ID != "my-gw" || resp.Provider.Name != "my-gw" {
+		t.Fatalf("名称应跟随 id: %+v", resp.Provider)
+	}
+	if fake.props["my-gw"]["name"] != "my-gw" {
+		t.Fatalf("config.toml 里的 name 没跟随 id: %+v", fake.props["my-gw"])
+	}
+
+	// 编辑已有提供商时名称留空同样跟随 id。
+	rec = doReq(t, s, http.MethodPost, "/api/providers",
+		`{"providerId":"my-gw","name":"","baseUrl":"https://y/v1"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("编辑失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Provider.Name != "my-gw" || resp.Provider.BaseURL != "https://y/v1" {
+		t.Fatalf("编辑后名称应仍跟随 id，地址应更新: %+v", resp.Provider)
+	}
+}
+
+func TestProviderCreateWithBlankIDFollowsNormalizedName(t *testing.T) {
+	s, fake := newProviderTestServer(t)
+	rec := doReq(t, s, http.MethodPost, "/api/providers",
+		`{"providerId":"","name":"智谱 GLM","baseUrl":"https://open.bigmodel.cn/api/v1"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("创建失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Provider providerView `json:"provider"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Provider.ID != "glm" || resp.Provider.Name != "智谱 GLM" {
+		t.Fatalf("id 应按名称归一化、显示名保持原名: %+v", resp.Provider)
+	}
+	if fake.props["glm"]["name"] != "智谱 GLM" {
+		t.Fatalf("config.toml 里的 name 被归一化 id 覆盖了: %+v", fake.props["glm"])
+	}
+}
+
+func TestProviderIDWithDotUsesQuotedKeyPath(t *testing.T) {
+	s, fake := newProviderTestServer(t)
+	fake.props["my.gw"] = map[string]any{"name": "my.gw", "base_url": "https://x/v1"}
+	rec := doReq(t, s, http.MethodPost, "/api/providers",
+		`{"providerId":"my.gw","name":"My GW","baseUrl":"https://x/v1","apiKey":"sk-1"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("编辑失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if fake.props["my.gw"]["experimental_bearer_token"] != "sk-1" {
+		t.Fatalf("带点 id 的密钥没写进去: %+v", fake.props)
+	}
+	rec = doReq(t, s, http.MethodDelete, "/api/providers?id=my.gw", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("删除失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fake.props["my.gw"]; ok {
+		t.Fatal("带点 id 的提供商没删掉")
 	}
 }
 

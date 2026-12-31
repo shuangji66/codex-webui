@@ -8,6 +8,7 @@ import type { ModelInfo, ProviderInfo, ProviderModel } from "../../transport/typ
 import { Button } from "../common/Button";
 import { SETTINGS_INPUT } from "../common/Section";
 import { IconChevronDown, IconRefresh, IconSearch, IconTrash } from "../common/Icons";
+import { Switch } from "../common/Switch";
 import {
   CodexAccountBadge,
   CodexAccountPanel,
@@ -31,13 +32,14 @@ export interface CodexAccountProps {
 
 export interface ProviderDraft {
   providerId: string;
+  /** 显示名，留空跟随 providerId（对齐 ccweb / dsh）。 */
   name: string;
   baseUrl: string;
   apiKey: string;
   hasKey: boolean;
   clearKey: boolean;
   models: ProviderModel[];
-  /** 新建卡片：可先选一个预置模板快速填地址。 */
+  /** 新建卡片：可先选一个预置模板快速填 id 与地址。 */
   presetId: string;
   isNew: boolean;
   expanded: boolean;
@@ -50,7 +52,7 @@ interface Preset {
 }
 
 // 预置提供商模板（对齐 dsh 的 OpenAI 兼容 provider 列表；codex 只支持 Responses 协议）。
-// 这些是「填地址的快捷方式」，不预填模型——模型用「获取可用模型」从端点拉。
+// 预置只填 id 与 Base URL（名称留空跟随 id，用户要改名再填）；模型用「获取可用模型」从端点拉。
 export const PROVIDER_PRESETS: Preset[] = [
   { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com" },
   { id: "moonshot", name: "Kimi (Moonshot)", baseUrl: "https://api.moonshot.cn/v1" },
@@ -108,7 +110,7 @@ export function ProviderCard({
       onPatch({ presetId: "" });
       return;
     }
-    onPatch({ presetId, name: draft.name.trim() || preset.name, baseUrl: preset.baseUrl });
+    onPatch({ presetId, providerId: preset.id, name: "", baseUrl: preset.baseUrl });
   };
 
   return (
@@ -214,20 +216,42 @@ export function ProviderCard({
                 ))}
               </select>
               <p className="mt-1 text-[10px] leading-relaxed text-faint">
-                预置只填名称与 Base URL（codex 只支持 OpenAI Responses 协议）；模型用下方「获取可用模型」从端点拉。
+                预置只填 ID 与 Base URL（codex 只支持 OpenAI Responses 协议）；名称留空跟随 ID，模型用下方「获取可用模型」从端点拉。
               </p>
             </label>
           )}
 
-          <label className="block">
-            <span className="block text-[10.5px] text-faint">名称</span>
-            <input
-              value={draft.name}
-              onChange={(e) => onPatch({ name: e.target.value })}
-              placeholder="例如 DeepSeek"
-              className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full`}
-            />
-          </label>
+          <div className={draft.isNew ? "grid grid-cols-2 gap-2" : "block"}>
+            {draft.isNew && (
+              <label className="block">
+                <span className="block text-[10.5px] text-faint">提供商 ID（必填）</span>
+                <input
+                  value={draft.providerId}
+                  onChange={(e) => onPatch({ providerId: e.target.value })}
+                  placeholder="例如 deepseek"
+                  aria-label="提供商 ID"
+                  aria-required
+                  className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full mono ${
+                    draft.providerId.trim() ? "" : "border-warn/60"
+                  }`}
+                />
+              </label>
+            )}
+            <label className="block">
+              <span className="block text-[10.5px] text-faint">名称</span>
+              <input
+                value={draft.name}
+                onChange={(e) => onPatch({ name: e.target.value })}
+                placeholder={draft.providerId.trim() ? "留空跟随 ID" : "例如 DeepSeek"}
+                className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full`}
+              />
+            </label>
+          </div>
+          <p className="text-[10px] leading-relaxed text-faint">
+            {draft.isNew
+              ? "ID 是配置里的键名，保存后不能再改；名称只是给人看的，留空就等于 ID。"
+              : "名称留空就等于提供商 ID。"}
+          </p>
 
           <label className="block">
             <span className="block text-[10.5px] text-faint">Base URL</span>
@@ -312,7 +336,7 @@ export function ProviderCard({
             <AddModelInput
               onAdd={(id) =>
                 onPatch({
-                  models: [...draft.models, { id, supportsImage: false, reasoningEfforts: [] }],
+                  models: [...draft.models, { id, supportsImage: true, reasoningEfforts: [] }],
                 })
               }
             />
@@ -492,14 +516,14 @@ function ModelRow({
             </p>
           </label>
 
-          <label className="flex items-center gap-2 text-[11px] text-ink-2">
-            <input
-              type="checkbox"
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-ink-2">支持图片输入</span>
+            <Switch
               checked={Boolean(model.supportsImage)}
-              onChange={(e) => onChange({ supportsImage: e.target.checked })}
+              onChange={(next) => onChange({ supportsImage: next })}
+              label={model.supportsImage ? "关闭支持图片输入" : "开启支持图片输入"}
             />
-            支持图片输入
-          </label>
+          </div>
 
           <div>
             <div className="flex items-center gap-1.5 text-[10px] text-faint">

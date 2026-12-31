@@ -108,8 +108,8 @@ export function ModelsPage() {
 
   const saveDraft = (d: ProviderDraft) =>
     run(async () => {
-      if (!d.name.trim() || !d.baseUrl.trim()) {
-        throw new Error("名称和 Base URL 都不能为空");
+      if (!d.providerId.trim() || !d.baseUrl.trim()) {
+        throw new Error("提供商 ID 与 Base URL 都不能为空");
       }
       const modelsToSave = d.models
         .map(normalizeModel)
@@ -236,7 +236,7 @@ function mergeFetched(existing: ProviderModel[], fetched: FetchedModel[]): Provi
         id: f.id,
         displayName: f.name || undefined,
         contextWindow: f.contextWindow || undefined,
-        supportsImage: false,
+        supportsImage: true,
         reasoningEfforts: [],
       });
     }

@@ -3,7 +3,9 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -197,15 +199,50 @@ func (s *Server) providerByID(id string) (providerView, error) {
 
 // providerWriteBody 是 POST /api/providers 的请求体。
 type providerWriteBody struct {
-	// ProviderID 为空表示新建（id 由 codex 按名称分配，客户端不能指定）。
+	// ProviderID 为空表示新建且 id 由 codex 按名称推导；非空时既用于定位已有提供商，
+	// 也用于给新提供商指定 id（对齐 ccweb 的显式 id 输入）。
 	ProviderID string `json:"providerId"`
-	Name       string `json:"name"`
-	BaseURL    string `json:"baseUrl"`
+	// Name 可留空：新建时跟随 ProviderID（并由 codex 推导 id）；编辑时跟随已有 id。
+	Name    string `json:"name"`
+	BaseURL string `json:"baseUrl"`
 	// APIKey 为空表示不改已保存的密钥；ClearKey=true 表示删掉已保存的密钥。
 	APIKey   string `json:"apiKey"`
 	ClearKey bool   `json:"clearKey"`
 	// Models 为 nil 表示不改模型配置。
 	Models []settings.ProviderModel `json:"models"`
+}
+
+// providerIDPattern 限定新建时用户输入的 id 仅限 codex 配置键安全的字符
+// （小写字母、数字、-、_），与 codex 自己从名称推导 id 的规则一致（点号会被转成 -）。
+// 老配置里带点的 id 仍可编辑/删除（keyPath 会加引号）。
+var providerIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+// deriveProviderID 按 codex 的规则从名称推导出候选 id（ASCII 小写、分隔符转 -、非字母数字丢弃）。
+func deriveProviderID(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == ' ' || r == '-' || r == '_' || r == '.' || r == '/' || r == '\\':
+			b.WriteRune('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// nextProviderID 在已有 id 里找不冲突的候选（重复时依次追加 -2、-3），
+// 对齐 codex 自己新建同名 provider 时的编号规则。
+func nextProviderID(base string, known map[string]bool) string {
+	if base == "" {
+		base = "custom"
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s-%d", base, i)
+		if !known[cand] && cand != openAIProviderID {
+			return cand
+		}
+	}
 }
 
 func (s *Server) writeProvider(w http.ResponseWriter, r *http.Request) {
@@ -216,59 +253,119 @@ func (s *Server) writeProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(body.Name)
 	baseURL := strings.TrimSpace(body.BaseURL)
-	if name == "" || baseURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "名称和 Base URL 都不能为空"})
+	id := strings.TrimSpace(body.ProviderID)
+	if id == "" && name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "提供商 ID 与名称不能同时为空"})
 		return
 	}
-	// 传了不存在的 providerId 时 codex 会报 "Unknown provider ID."，这里先拦成 400。
-	id := strings.TrimSpace(body.ProviderID)
-	if id != "" && id == openAIProviderID {
+	if baseURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Base URL 不能为空"})
+		return
+	}
+	if id == openAIProviderID {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "内置提供商 OpenAI 不能编辑"})
 		return
 	}
-	params := map[string]any{"type": "customGateway", "name": name, "baseUrl": baseURL}
-	if id != "" {
-		params["providerId"] = id
-	}
-	res, err := s.callClient("modelProvider/config/write", map[string]any{"settings": params})
+	views, _, err := s.providerViews()
 	if err != nil {
 		writeClientErr(w, err)
 		return
 	}
-	var out struct {
-		Provider struct {
-			ID string `json:"id"`
-		} `json:"provider"`
+	known := make(map[string]providerView, len(views))
+	for _, v := range views {
+		known[v.ID] = v
 	}
-	if err := json.Unmarshal(res, &out); err != nil || out.Provider.ID == "" {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "app-server 没有返回提供商 id"})
+	existing, editing := known[id]
+	if editing && !existing.CanEdit {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "内置提供商不能编辑"})
 		return
 	}
-	newID := out.Provider.ID
+	if !editing && id != "" && !providerIDPattern.MatchString(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "提供商 ID 只能包含小写字母、数字、-、_，且以字母或数字开头"})
+		return
+	}
+	knownIDs := make(map[string]bool, len(known))
+	for k := range known {
+		knownIDs[k] = true
+	}
+	if !editing {
+		// codex 的 modelProvider/config/write 不接受不存在的 providerId（报 Unknown provider ID.），
+		// 所以新建时用推导出来的 id 当 name 建出对应键，再按最终 id 覆盖真正的显示名。
+		seed := deriveProviderID(id)
+		if seed == "" {
+			seed = deriveProviderID(body.Name)
+		}
+		if seed == "" || seed == openAIProviderID {
+			seed = "custom"
+		}
+		base := seed
+		if knownIDs[base] {
+			base = nextProviderID(seed, knownIDs)
+		}
+		params := map[string]any{"type": "customGateway", "name": base, "baseUrl": baseURL}
+		res, err := s.callClient("modelProvider/config/write", map[string]any{"settings": params})
+		if err != nil {
+			writeClientErr(w, err)
+			return
+		}
+		var out struct {
+			Provider struct {
+				ID string `json:"id"`
+			} `json:"provider"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil || out.Provider.ID == "" {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "app-server 没有返回提供商 id"})
+			return
+		}
+		id = out.Provider.ID
+		if id != "" && strings.TrimSpace(body.ProviderID) != "" && id != strings.TrimSpace(body.ProviderID) {
+			// 指定了 id 却落成别的键（撞名追加了后缀），报错让用户换个 id。
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "提供商 ID 已存在: " + strings.TrimSpace(body.ProviderID)})
+			return
+		}
+		// 名称留空 = 跟随最终 id；否则写用户填的显示名。
+		if name == "" {
+			name = id
+		}
+		if err := s.writeProviderValue(id, "name", name); err != nil {
+			writeClientErr(w, err)
+			return
+		}
+	} else {
+		// 编辑已有提供商：name 留空跟随 id，其它字段按 patch 更新。
+		if name == "" {
+			name = id
+		}
+		params := map[string]any{"type": "customGateway", "providerId": id, "name": name, "baseUrl": baseURL}
+		if _, err := s.callClient("modelProvider/config/write", map[string]any{"settings": params}); err != nil {
+			writeClientErr(w, err)
+			return
+		}
+	}
 
 	if key := strings.TrimSpace(body.APIKey); key != "" {
-		if err := s.writeProviderValue(newID, "experimental_bearer_token", key); err != nil {
+		if err := s.writeProviderValue(id, "experimental_bearer_token", key); err != nil {
 			writeClientErr(w, err)
 			return
 		}
 		// env_key 与 bearer token 并存时 env_key 优先：清掉它，界面里填的密钥才生效。
-		if err := s.writeProviderValue(newID, "env_key", nil); err != nil {
+		if err := s.writeProviderValue(id, "env_key", nil); err != nil {
 			writeClientErr(w, err)
 			return
 		}
 	} else if body.ClearKey {
-		if err := s.writeProviderValue(newID, "experimental_bearer_token", nil); err != nil {
+		if err := s.writeProviderValue(id, "experimental_bearer_token", nil); err != nil {
 			writeClientErr(w, err)
 			return
 		}
 	}
 	if body.Models != nil {
-		if err := s.saveModels(newID, body.Models); err != nil {
+		if err := s.saveModels(id, body.Models); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	view, err := s.providerByID(newID)
+	view, err := s.providerByID(id)
 	if err != nil {
 		writeClientErr(w, err)
 		return
@@ -277,9 +374,10 @@ func (s *Server) writeProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeProviderValue 写/清 config.toml 里某个提供商的单个字段（value=nil 表示删键）。
+// 名字带点（如 a.b）时必须加引号，否则会被当成嵌套表。
 func (s *Server) writeProviderValue(id, field string, value any) error {
 	_, err := s.callClient("config/value/write", map[string]any{
-		"keyPath":       "model_providers." + id + "." + field,
+		"keyPath":       `model_providers."` + id + `".` + field,
 		"mergeStrategy": "replace",
 		"value":         value,
 	})
@@ -312,7 +410,7 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.callClient("config/value/write", map[string]any{
-		"keyPath": "model_providers." + id, "mergeStrategy": "replace", "value": nil,
+		"keyPath": `model_providers."` + id + `"`, "mergeStrategy": "replace", "value": nil,
 	}); err != nil {
 		writeClientErr(w, err)
 		return
