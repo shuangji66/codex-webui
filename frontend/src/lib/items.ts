@@ -127,6 +127,78 @@ export function fileChangeStatus(it: Item): string {
   return str(it.raw.status) || "inProgress";
 }
 
+/** mcpToolCall 的视图（server / tool / 入参 / 结果文本 / 结果图片）。 */
+export interface McpCallView {
+  server: string;
+  tool: string;
+  /** 入参对象；不是对象时为 null。 */
+  args: Record<string, unknown> | null;
+  /** 结果里 text 内容块拼成的文本（没有结果时为空串）。 */
+  resultText: string;
+  /** 结果里的 image 内容块（`data:` 地址，卡片直接画）。 */
+  images: string[];
+  status: string;
+  error: string;
+  durationMs?: number;
+}
+
+/**
+ * mcpToolCall 视图。
+ *
+ * 结果形状（schema 的 McpToolCallResult）：`{content:[{type:"text",text}|{type:"image",data,mimeType}], structuredContent}`。
+ * 以前兜底卡片把整个 result 丢给 prettyJSON——既看不到图，文本也被 JSON 转义串成一片。
+ * 这里把 text 块拼出来、image 块转成 data 地址；认不出的形状退回 prettyJSON（不丢内容）。
+ */
+export function mcpCallView(it: Item): McpCallView {
+  const rawArgs = it.raw.arguments;
+  const args =
+    rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : null;
+  const result = it.raw.result;
+  let resultText = "";
+  const images: string[] = [];
+  let recognized = false;
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    const content = (result as Record<string, unknown>).content;
+    if (Array.isArray(content)) {
+      recognized = true;
+      const texts: string[] = [];
+      for (const c of content) {
+        if (!c || typeof c !== "object") continue;
+        const o = c as Record<string, unknown>;
+        if (o.type === "text") texts.push(str(o.text));
+        else if (o.type === "image" && typeof o.data === "string" && o.data !== "") {
+          const mime = str(o.mimeType) || "image/png";
+          images.push(`data:${mime};base64,${o.data}`);
+        }
+      }
+      resultText = texts.join("\n");
+    }
+  }
+  if (!recognized && result != null) {
+    // 不是标准的 McpToolCallResult（老转录 / 兼容实现）：原样显示，别当空。
+    resultText = prettyJSON(result);
+  }
+  const errObj = it.raw.error;
+  const error =
+    typeof errObj === "string"
+      ? errObj
+      : errObj && typeof errObj === "object"
+        ? str((errObj as Record<string, unknown>).message)
+        : "";
+  return {
+    server: str(it.raw.server),
+    tool: str(it.raw.tool),
+    args,
+    resultText,
+    images,
+    status: str(it.raw.status) || "inProgress",
+    error,
+    durationMs: num(it.raw.durationMs),
+  };
+}
+
 /** MCP / dynamic / 其它工具调用的通用视图。 */
 export function genericToolView(it: Item): {
   title: string;
@@ -137,15 +209,17 @@ export function genericToolView(it: Item): {
   error: string;
 } {
   switch (it.type) {
-    case "mcpToolCall":
+    case "mcpToolCall": {
+      const v = mcpCallView(it);
       return {
-        title: `${str(it.raw.server)} / ${str(it.raw.tool)}`,
+        title: `${v.server} / ${v.tool}`,
         subtitle: "MCP 工具",
         input: prettyJSON(it.raw.arguments),
-        output: prettyJSON(it.raw.result),
-        status: str(it.raw.status) || "inProgress",
-        error: str(it.raw.error),
+        output: v.resultText || prettyJSON(it.raw.result),
+        status: v.status,
+        error: v.error,
       };
+    }
     case "dynamicToolCall":
       return {
         title: `${str(it.raw.namespace)}${it.raw.namespace ? "." : ""}${str(it.raw.tool)}`,

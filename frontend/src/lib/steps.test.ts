@@ -24,6 +24,24 @@ describe("stepTitle", () => {
     expect(stepTitle(item("cc", "contextCompaction", {}))).toBe("压缩上下文");
   });
 
+  it("内置 MCP 工具给具体动作名（标题补产物类型 / 张数），第三方仍写「调用 MCP 工具」", () => {
+    expect(stepTitle(item("m", "mcpToolCall", { server: "codexwebui-web", tool: "web_search" }))).toBe("联网搜索");
+    expect(stepTitle(item("m", "mcpToolCall", { server: "codexwebui-browser", tool: "browser_open" }))).toBe("打开网页");
+    expect(
+      stepTitle(item("m", "mcpToolCall", { server: "codexwebui-office", tool: "office_create", arguments: { kind: "xlsx" } })),
+    ).toBe("生成 Office 文档 xlsx");
+    expect(
+      stepTitle(
+        item("m", "mcpToolCall", {
+          server: "codexwebui-office",
+          tool: "office_render",
+          result: { content: [{ type: "text", text: "已渲染 2 张图" }] },
+        }),
+      ),
+    ).toBe("渲染文档预览 · 2 张");
+    expect(stepTitle(item("m", "mcpToolCall", { server: "other", tool: "do_thing" }))).toBe("调用 MCP 工具");
+  });
+
   it("webSearch 按 action.type 分（搜索 / 打开网页 / 页内查找 / 其他）", () => {
     const ws = (action: Record<string, unknown>) =>
       stepTitle(item("w", "webSearch", { query: "q", action }));
@@ -64,6 +82,25 @@ describe("stepSummary", () => {
     expect(stepSummary(item("r", "reasoning", { content: ["第一行\n第二行"] }))).toBe("第一行");
     expect(stepSummary(item("r", "reasoning", { summary: ["摘要"], content: ["正文"] }))).toBe("摘要");
     expect(stepSummary(item("m", "mcpToolCall", { server: "fs", tool: "read" }))).toBe("fs / read");
+  });
+
+  it("内置 MCP：摘要取搜索词 / 地址 / ref / 文件名；无参调用给空串", () => {
+    expect(
+      stepSummary(item("m", "mcpToolCall", { server: "codexwebui-web", tool: "web_search", arguments: { query: "今日新闻" } })),
+    ).toBe("今日新闻");
+    expect(
+      stepSummary(item("m", "mcpToolCall", { server: "codexwebui-web", tool: "web_fetch", arguments: { url: "https://a.com/x" } })),
+    ).toBe("https://a.com/x");
+    expect(
+      stepSummary(item("m", "mcpToolCall", { server: "codexwebui-browser", tool: "browser_click", arguments: { ref: "e3" } })),
+    ).toBe("ref e3");
+    // 不展示文件系统路径：只留文件名
+    expect(
+      stepSummary(
+        item("m", "mcpToolCall", { server: "codexwebui-office", tool: "office_render", arguments: { path: "/vol1/w/a.pptx" } }),
+      ),
+    ).toBe("a.pptx");
+    expect(stepSummary(item("m", "mcpToolCall", { server: "codexwebui-browser", tool: "browser_close" }))).toBe("");
   });
 
   it("子代理：prompt 首行 / agentPath，空字段回落到下一个", () => {

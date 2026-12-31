@@ -35,6 +35,7 @@ import {
 import { Markdown } from "./Markdown";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { StepShell } from "./StepShell";
+import { McpCard, isBuiltinMcpItem } from "./McpCard";
 import { stepIcon } from "./StepIcon";
 import { useAppStore } from "../../store/useAppStore";
 import { formatElapsed } from "../../lib/backgroundTerminals";
@@ -75,6 +76,8 @@ export function ItemCard({
     case "webSearch":
       return <WebSearchCard item={item} dense={dense} />;
     case "mcpToolCall":
+      // 内置 MCP（联网搜索 / 浏览器 / Office）有专属卡片；第三方服务仍走兜底卡片。
+      return isBuiltinMcpItem(item) ? <McpCard item={item} dense={dense} /> : <GenericToolCard item={item} dense={dense} />;
     case "dynamicToolCall":
     case "functionCallOutput":
       return <GenericToolCard item={item} dense={dense} />;

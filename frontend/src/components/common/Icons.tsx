@@ -120,6 +120,28 @@ export const IconImage = (p: IconProps) =>
       <path d="m5 17 5-5 4 4 2-2 3 3" />
     </>
   ));
+/** 联网搜索 / 网页抓取：地球（对齐 ccweb 的 IconGlobe）。 */
+export const IconGlobe = (p: IconProps) =>
+  base(p, (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.2 2.4 3.3 5.2 3.3 8.5S14.2 18.1 12 20.5C9.8 18.1 8.7 15.3 8.7 12S9.8 5.9 12 3.5z" />
+    </>
+  ));
+/** 内置浏览器：显示器（对齐 ccweb 的 IconMonitor）。 */
+export const IconMonitor = (p: IconProps) =>
+  base(p, (
+    <>
+      <rect x="3" y="4" width="18" height="13" rx="2.5" />
+      <path d="M8 21h8M12 17v4" />
+    </>
+  ));
+/** Office 工具：扳手（对齐 ccweb 的 IconWrench）。 */
+export const IconWrench = (p: IconProps) =>
+  base(
+    p,
+    <path d="M14.7 6.3a4.5 4.5 0 0 0-5.9 5.8L3 17.9V21h3.1l5.8-5.8a4.5 4.5 0 0 0 5.8-5.9l-2.8 2.8-2.8-2.8z" />,
+  );
 export const IconDots = (p: IconProps) =>
   base(p, (
     <>
