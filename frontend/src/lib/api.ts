@@ -165,6 +165,11 @@ export interface Settings {
   defaultApprovalPolicy?: string;
   allowedRoots?: string[];
 
+  /** 「设置 → 加速」：代理地址（只收 http/https，空 = 直连）。 */
+  proxyUrl?: string;
+  /** 「设置 → 加速」：npm 镜像源（空串 = 不注入，跟随 npm 自己的配置）。 */
+  npmMirror?: string;
+
   tcpEnabled?: boolean;
   tcpPort?: number;
   tcpPasswordSet?: boolean;
@@ -182,6 +187,9 @@ export interface SettingsPatch {
   defaultSandbox?: string;
   defaultApprovalPolicy?: string;
   allowedRoots?: string[];
+
+  proxyUrl?: string;
+  npmMirror?: string;
 
   tcpEnabled?: boolean;
   tcpPort?: number;

@@ -50,3 +50,40 @@ func TestChildEnvSetsCodexHomeAndPrependsPath(t *testing.T) {
 		t.Fatalf("codex bin 目录未放到 PATH 最前: %s", joined)
 	}
 }
+
+func TestWithProxyInjectsAndStrips(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "HTTPS_PROXY=http://inherited:3128", "NODE_USE_ENV_PROXY=1"}
+	out := WithProxy(base, "http://127.0.0.1:7890", "https://registry.npmmirror.com")
+	joined := strings.Join(out, "\n")
+	if strings.Contains(joined, "http://inherited:3128") {
+		t.Fatalf("继承的代理应被剔除: %s", joined)
+	}
+	for _, want := range []string{
+		"HTTPS_PROXY=http://127.0.0.1:7890",
+		"https_proxy=http://127.0.0.1:7890",
+		"NO_PROXY=localhost,127.0.0.1,::1",
+		"NODE_USE_ENV_PROXY=1",
+		"npm_config_registry=https://registry.npmmirror.com",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("缺 %s: %s", want, joined)
+		}
+	}
+	// 空代理 = 直连：一个代理变量都不写。
+	out = WithProxy(base, "", "")
+	joined = strings.Join(out, "\n")
+	if strings.Contains(joined, "HTTPS_PROXY=") || strings.Contains(joined, "NODE_USE_ENV_PROXY=") {
+		t.Fatalf("直连时不该注入代理变量: %s", joined)
+	}
+	if strings.Contains(joined, "npm_config_registry=") {
+		t.Fatalf("不注入镜像时不该写 npm_config_registry: %s", joined)
+	}
+}
+
+func TestChildEnvStripsInheritedProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://inherited:3128")
+	env := ChildEnv("/writable/codex-home", "/opt/codex/bin/codex")
+	if strings.Contains(strings.Join(env, "\n"), "http://inherited:3128") {
+		t.Fatalf("ChildEnv 不该继承宿主机代理: %v", env)
+	}
+}

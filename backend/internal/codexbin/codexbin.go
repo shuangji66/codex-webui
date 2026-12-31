@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codexwebui/backend/internal/netproxy"
 )
 
 const (
@@ -132,6 +135,21 @@ type Manager struct {
 	availAt time.Time
 }
 
+// proxySource 返回设置里的代理地址（空 = 直连）。
+// 装配层启动时注册一次；nil 时按直连处理（单测默认）。
+var proxySource func() string
+
+// SetProxySource 注册代理来源（装配层在启动时调用一次）。
+func SetProxySource(fn func() string) { proxySource = fn }
+
+// proxyForRequest 是 http.Transport.Proxy 的回调：每次请求现读设置里的代理。
+func proxyForRequest(req *http.Request) (*url.URL, error) {
+	if proxySource == nil {
+		return nil, nil
+	}
+	return netproxy.DynamicFunc(proxySource)(req)
+}
+
 // Open 打开（或初始化）托管版本目录。dir 是 versions 根目录。
 func Open(dir string) (*Manager, error) {
 	plat, triple := platformInfo()
@@ -151,6 +169,8 @@ func Open(dir string) (*Manager, error) {
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 60 * time.Second,
 			IdleConnTimeout:       90 * time.Second,
+			// 面板自己的请求也走「设置 → 加速」的代理（逐次现读，改了立刻生效）。
+			Proxy: proxyForRequest,
 		}},
 	}
 	if err := os.MkdirAll(m.root, 0o755); err != nil {

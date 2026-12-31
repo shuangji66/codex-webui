@@ -57,6 +57,16 @@ type Settings struct {
 	// （上下文窗口 / 图片输入 / 推理档位），所以这里存完整配置而不是只有 id；键是 provider id。
 	ProviderModels map[string][]ProviderModel `json:"providerModels,omitempty"`
 
+	// ProxyURL 是派给 codex 子进程、git 子进程与面板自己请求的 HTTP/HTTPS 代理；
+	// 空表示直连。**不收 SOCKS**（见 NormalizeProxyURL）。
+	ProxyURL string `json:"proxyUrl,omitempty"`
+	// NpmMirror 是注入子进程环境的 npm 镜像源（`npm_config_registry`）。
+	//
+	// 用指针区分「老配置里没有这个字段」（→ 默认阿里云镜像）与「用户显式选了
+	// 不注入」（空串，跟随 npm 自己的 .npmrc / 官方源）：普通 string 的零值把两者
+	// 混成一个，升级之后所有人都会发现自己的 .npmrc 被镜像盖掉了。
+	NpmMirror *string `json:"npmMirror,omitempty"`
+
 	// TCPEnabled 是「端口访问」开关：默认关闭，开启后才监听 TCP 端口。
 	// 开启必须已设置访问密码（空密码的端口访问等于把 shell 敞开）。
 	TCPEnabled bool `json:"tcpEnabled"`
@@ -108,10 +118,14 @@ type Public struct {
 	DefaultApprovalPolicy string   `json:"defaultApprovalPolicy,omitempty"`
 	AllowedRoots          []string `json:"allowedRoots,omitempty"`
 	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
-	TCPEnabled     bool `json:"tcpEnabled"`
-	TCPPort        int  `json:"tcpPort"`
-	TCPPasswordSet bool `json:"tcpPasswordSet"`
-	LoginTTLHours  int  `json:"loginTtlHours"`
+	ProxyURL string `json:"proxyUrl"`
+	// NpmMirror 永远给出确定的取值（永远不是指针）：默认阿里云镜像，
+	// 显式选了「不注入」时是空串。
+	NpmMirror      string `json:"npmMirror"`
+	TCPEnabled     bool   `json:"tcpEnabled"`
+	TCPPort        int    `json:"tcpPort"`
+	TCPPasswordSet bool   `json:"tcpPasswordSet"`
+	LoginTTLHours  int    `json:"loginTtlHours"`
 }
 
 // Patch 是设置写入的局部更新入参：nil = 不改该字段。
@@ -129,6 +143,9 @@ type Patch struct {
 	DefaultApprovalPolicy *string   `json:"defaultApprovalPolicy"`
 	AllowedRoots          *[]string `json:"allowedRoots"`
 
+	ProxyURL  *string `json:"proxyUrl"`
+	NpmMirror *string `json:"npmMirror"`
+
 	TCPEnabled    *bool   `json:"tcpEnabled"`
 	TCPPort       *int    `json:"tcpPort"`
 	TCPPassword   *string `json:"tcpPassword"`
@@ -137,6 +154,22 @@ type Patch struct {
 
 // Normalize 把读取到的配置收敛到合法取值（手改配置 / 旧版本留下的坏值）。
 func (s *Settings) Normalize() {
+	// 代理地址不合规一律丢弃：手改配置留下的 `socks5://…` 会让 codex 的登录链路
+	// 直接失败（见 NormalizeProxyURL），直连至少还有可能通。
+	if s.ProxyURL != "" {
+		if proxy, err := NormalizeProxyURL(s.ProxyURL); err != nil {
+			s.ProxyURL = ""
+		} else {
+			s.ProxyURL = proxy
+		}
+	}
+	if s.NpmMirror != nil {
+		if mirror, err := NormalizeNpmMirror(*s.NpmMirror); err != nil {
+			s.NpmMirror = nil
+		} else {
+			s.NpmMirror = &mirror
+		}
+	}
 	if !ValidTCPPort(s.TCPPort) {
 		s.TCPPort = DefaultTCPPort
 	}
@@ -224,6 +257,8 @@ func (s Settings) public() Public {
 		DefaultSandbox:        s.DefaultSandbox,
 		DefaultApprovalPolicy: s.DefaultApprovalPolicy,
 		AllowedRoots:          s.AllowedRoots,
+		ProxyURL:              s.ProxyURL,
+		NpmMirror:             s.NpmMirrorValue(),
 		TCPEnabled:            s.TCPEnabled,
 		TCPPort:               s.TCPPort,
 		TCPPasswordSet:        s.TCPPasswordHash != "",
@@ -284,6 +319,21 @@ func (st *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.AllowedRoots != nil {
 		next.AllowedRoots = *p.AllowedRoots
+	}
+	if p.ProxyURL != nil {
+		proxy, err := NormalizeProxyURL(*p.ProxyURL)
+		if err != nil {
+			return Public{}, err
+		}
+		next.ProxyURL = proxy
+	}
+	if p.NpmMirror != nil {
+		mirror, err := NormalizeNpmMirror(*p.NpmMirror)
+		if err != nil {
+			return Public{}, err
+		}
+		// 单独存一份指针：空串是**合法取值**（不注入），不能被 nil 的语义吃掉。
+		next.NpmMirror = &mirror
 	}
 	if p.TCPEnabled != nil {
 		next.TCPEnabled = *p.TCPEnabled

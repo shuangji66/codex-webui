@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"codexwebui/backend/internal/netproxy"
 )
 
 // ResolveHome 返回可用的 CODEX_HOME。
@@ -67,7 +69,9 @@ func ensureWritableDir(dir string) error {
 // ChildEnv 构造传给 codex 子进程的环境变量：
 //   - 设置 CODEX_HOME 为可写目录；
 //   - 把 codexBinDir（托管 codex 所在的 bin 目录）放到 PATH 最前（让它自己调 rg / 子命令时能找到）；
-//   - 剔除父进程里可能残留的其它包的环境（不动 CODEX_API_KEY 等正常变量）。
+//   - 剔除父进程里可能残留的其它包的环境（不动 CODEX_API_KEY 等正常变量）；
+//   - 剔除继承来的代理变量（`HTTPS_PROXY` 之类）：代理一律由设置页决定，
+//     空 = 直连，不能悄悄继承宿主机代理。调用方需要代理时用 WithProxy 追加。
 func ChildEnv(codexHome, codexBin string) []string {
 	env := filterEnv(os.Environ(), "CODEX_HOME")
 	out := make([]string, 0, len(env)+4)
@@ -88,6 +92,32 @@ func ChildEnv(codexHome, codexBin string) []string {
 	if !homeOK {
 		out = filterEnv(out, "HOME")
 		out = append(out, "HOME="+filepath.Dir(codexHome))
+	}
+	return netproxy.StripEnv(out)
+}
+
+// WithProxy 把代理（与 npm 镜像源）环境变量追加到子进程环境。
+//
+// 代理与 npm 镜像都是**进程启动参数**：改设置后要重启子进程才生效
+// （codex app-server 重启、git 每次现起不受影响）。
+// proxy 为空表示直连（一个变量都不写）；mirror 为空表示不注入（跟随 npm 自己的配置）。
+//
+// 大小写两套都写：codex 实测大小写都读，而它 shell 工具里跑的 git / curl / npm
+// 读的变量名不完全一致。
+func WithProxy(env []string, proxy, mirror string) []string {
+	out := netproxy.StripEnv(env)
+	out = append(out, netproxy.Env(proxy)...)
+	if strings.TrimSpace(proxy) != "" {
+		// Node 内置 fetch 默认不读 *_PROXY，要显式打开（codex 的 shell 工具里跑
+		// node 脚本时同样受益）。
+		out = append(out, "NODE_USE_ENV_PROXY=1")
+	}
+	// npm 镜像源：注入 `npm_config_registry`（npm 认的环境变量名，大小写不敏感，
+	// pnpm 与老版 yarn 也读它）。空串一个变量都不写：那是用户显式选了「跟随 npm
+	// 自己的配置」，这时不该把继承来的同名变量也剔掉——宿主机上配的私有 registry
+	// 正是他要的那一个。
+	if m := strings.TrimSpace(mirror); m != "" {
+		out = append(out, "npm_config_registry="+m, "NPM_CONFIG_REGISTRY="+m)
 	}
 	return out
 }

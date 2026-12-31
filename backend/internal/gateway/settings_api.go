@@ -34,6 +34,64 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleApplyProxy 保存「加速」页的设置（HTTP 代理 + npm 镜像源）并重启 app-server。
+//
+// 两者都是 codex 子进程的**启动环境变量**（`HTTPS_PROXY` / `npm_config_registry`，
+// 见 codexenv.WithProxy），改完必须换进程才生效：这里落盘成功后立刻
+// `Manager.Restart()`（先起新握手成功再关旧，失败时保留旧进程并把设置回滚，
+// 免得界面上显示「已保存」而实际跑的还是旧环境）。
+//
+// 与面板自己的请求 / git 子进程的关系：它们逐次现读设置（netproxy.DynamicFunc、
+// gitctl.proxySource），不必重启就生效。
+func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+		return
+	}
+	var body struct {
+		ProxyURL  string  `json:"proxyUrl"`
+		NpmMirror *string `json:"npmMirror"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
+		return
+	}
+	prev := s.deps.Settings.Get()
+	patch := settings.Patch{ProxyURL: &body.ProxyURL, NpmMirror: body.NpmMirror}
+	pub, err := s.deps.Settings.Apply(patch)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	// 只有真的改了（或旧进程在跑）才重启：设置没变时保存按钮本来就是禁用的，
+	// 这里再判一次是防「同一份值重复保存」把正在跑的会话平白打断。
+	changed := prev.ProxyURL != pub.ProxyURL || prev.NpmMirrorValue() != pub.NpmMirror
+	restarted := false
+	// 只有 app-server 正在跑才需要重启：它没在跑时（启动失败 / 单测）落盘即可，
+	// 下次拉起进程自然会带上新环境——不能因为「重启不了」让用户改不动代理。
+	if changed && s.deps.Manager != nil && s.deps.Manager.Alive() {
+		if err := s.deps.Manager.Restart(); err != nil {
+			// 新进程起不来：把设置退回旧值，旧进程继续服务（不能留一份「已保存但没生效」的配置）。
+			prevMirror := prevNpmMirror(prev)
+			_, _ = s.deps.Settings.Apply(settings.Patch{ProxyURL: &prev.ProxyURL, NpmMirror: &prevMirror})
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"error": "重启 codex app-server 失败（设置已回滚，旧进程继续服务）: " + err.Error(),
+			})
+			return
+		}
+		restarted = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": pub, "restarted": restarted})
+}
+
+// prevNpmMirror 取「回滚用的 npm 镜像源」：老配置里没有这个字段时（nil）回落到
+// 默认值，而不是空串——空串的语义是「用户显式选了不注入」。
+func prevNpmMirror(prev settings.Settings) string { return prev.NpmMirrorValue() }
+
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var patch settings.Patch
 	if err := readJSON(r, &patch); err != nil {

@@ -161,6 +161,15 @@ export const IconInfo = (p: IconProps) =>
       <path d="M12 11v5M12 8h.01" />
     </>
   ));
+/** 加速：仪表盘（与 ccweb 的 IconGauge 同一图形）。 */
+export const IconGauge = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M4.5 17a8.5 8.5 0 1 1 15 0" />
+      <path d="m12 13 3.5-4" />
+      <circle cx="12" cy="13" r="1.2" fill="currentColor" stroke="none" />
+    </>
+  ));
 export const IconSliders = (p: IconProps) =>
   base(p, <path d="M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M7 16v4" />);
 export const IconSend = (p: IconProps) =>

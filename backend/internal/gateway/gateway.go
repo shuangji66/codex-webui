@@ -146,6 +146,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/ws/terminal", s.handleTerminalWS)
 	s.mux.HandleFunc("/api/codex/", s.handleCodexDeploy)
 	s.mux.HandleFunc("/api/settings", s.handleSettings)
+	s.mux.HandleFunc("/api/settings/proxy", s.handleApplyProxy)
 	s.mux.HandleFunc("/api/history", s.handleHistory)
 	s.mux.HandleFunc("/ws", s.handleWS)
 	s.mux.HandleFunc("/", s.handleSPA)

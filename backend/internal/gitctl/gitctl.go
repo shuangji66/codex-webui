@@ -8,16 +8,25 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"codexwebui/backend/internal/netproxy"
 )
 
 // gitTimeout 是单条 git 命令的超时（避免卡死的仓库阻塞 HTTP）。
 const gitTimeout = 15 * time.Second
 
+// proxySource 返回设置里的代理地址（空 = 直连）。
+// 装配层启动时注册一次；nil 时按直连处理（单测默认）。
+var proxySource func() string
+
+// SetProxySource 注册代理来源（装配层在启动时调用一次）。
+func SetProxySource(fn func() string) { proxySource = fn }
+
 // run 执行 git -C dir <args...>，返回 stdout（stderr 合并进错误信息）。
 func run(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	// 关分页器，避免 git 起 less 卡住。
-	cmd.Env = append(cmd.Environ(), "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = gitEnv(cmd.Environ())
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -41,6 +50,19 @@ func run(dir string, args ...string) (string, error) {
 		<-done
 		return "", fmt.Errorf("git 超时（%s）", strings.Join(args, " "))
 	}
+}
+
+// gitEnv 把「设置 → 加速」的代理落到 git 子进程上。
+//
+// 继承来的代理变量先剔掉（空 = 直连，不能悄悄继承宿主机代理），再按当前设置注入。
+// 大小写两套都写：git 走的 libcurl 两套都认。
+func gitEnv(inherited []string) []string {
+	out := netproxy.StripEnv(inherited)
+	out = append(out, "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
+	if proxySource != nil {
+		out = append(out, netproxy.Env(proxySource())...)
+	}
+	return out
 }
 
 // IsRepo 报告目录是否在 git 仓库内。
