@@ -55,6 +55,28 @@ export const apiGet = <T>(path: string) => api<T>(path);
 export const apiPost = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** 上传一份原始字节（`POST /api/attachments/upload`），返回服务器上的绝对路径。 */
+export async function apiUpload(
+  path: string,
+  file: File,
+): Promise<{ path: string; name: string; size: number }> {
+  const headers = new Headers({ "Content-Type": "application/octet-stream" });
+  const tok = getToken();
+  if (tok) headers.set("Authorization", `Bearer ${tok}`);
+  const res = await fetch(apiUrl(path), { method: "POST", headers, body: file });
+  const text = await res.text();
+  let parsed: { error?: string; path?: string; name?: string; size?: number } = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`上传失败（HTTP ${res.status}）`);
+  }
+  if (!res.ok || !parsed.path) {
+    throw new Error(parsed.error || `上传失败（HTTP ${res.status}）`);
+  }
+  return { path: parsed.path, name: parsed.name || file.name, size: parsed.size ?? file.size };
+}
+
 export interface ConversationsResp {
   data: Conversation[];
 }

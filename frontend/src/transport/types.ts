@@ -165,6 +165,25 @@ export interface ProviderListResponse {
   canChangeDefault?: boolean;
 }
 
+// TurnInputItem 是 turn/start.input 的结构化输入项（codex 的 UserInput 联合体）。
+//   - text：正文（后端会把 text 参数拼在最前，这里一般不需要）；
+//   - localImage：服务器上的图片路径（上传后拿到的绝对路径）；
+//   - skill：技能（name + SKILL.md 路径），本轮显式引用该技能；
+//   - mention：文件引用（name + 绝对路径）。
+export type TurnInputItem =
+  | { type: "text"; text: string }
+  | { type: "localImage"; path: string }
+  | { type: "skill"; name: string; path: string }
+  | { type: "mention"; name: string; path: string };
+
+export interface SkillInfo {
+  name: string;
+  description?: string;
+  path: string;
+  scope?: string;
+  enabled: boolean;
+}
+
 // 沙箱三档 × 审批策略（design.md §4.1）。
 export const SANDBOX_MODES = [
   { value: "read-only", label: "只读", hint: "沙箱内不能写文件" },

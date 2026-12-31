@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatCapacity,
   isCatalogProvider,
+  modelGroups,
   modelsForProvider,
   normalizeModel,
   parseCapacity,
@@ -73,6 +74,29 @@ describe("parseCapacity / formatCapacity", () => {
     expect(formatCapacity(1000000)).toBe("1M");
     expect(formatCapacity(262144)).toBe("262144");
     expect(formatCapacity(undefined)).toBe("");
+  });
+});
+
+describe("modelGroups", () => {
+  it("草稿页：按提供商分组，openai 目录排在最前", () => {
+    const groups = modelGroups(providers, catalog, { currentProviderId: "openai", lockProvider: false });
+    expect(groups.map((g) => g.id)).toEqual(["openai", "gw"]);
+    expect(groups[0].models.map((m) => m.id)).toEqual(["gpt-a", "gpt-c"]);
+    expect(groups[1].models.map((m) => m.id)).toEqual(["deepseek-chat", "qwen-max"]);
+  });
+
+  it("已建 thread：provider 锁定，只列当前提供商那一组", () => {
+    const groups = modelGroups(providers, catalog, { currentProviderId: "gw", lockProvider: true });
+    expect(groups.map((g) => g.id)).toEqual(["gw"]);
+  });
+
+  it("providers 尚未加载时仍给内置目录", () => {
+    const groups = modelGroups(undefined, catalog, { currentProviderId: "openai", lockProvider: false });
+    expect(groups.map((g) => g.id)).toEqual(["openai"]);
+  });
+
+  it("锁定在自定义提供商且它没配模型时返回空（不混进 GPT 目录）", () => {
+    expect(modelGroups(providers, catalog, { currentProviderId: "empty", lockProvider: true })).toEqual([]);
   });
 });
 
