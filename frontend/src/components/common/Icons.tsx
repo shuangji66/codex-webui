@@ -276,3 +276,78 @@ export const IconPencil = (p: IconProps) =>
       <path d="m13.5 6.5 3 3" />
     </>
   ));
+
+/** 更多（三点，横排）。 */
+export const IconMore = (p: IconProps) =>
+  base(p, (
+    <>
+      <circle cx="5.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="18.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    </>
+  ));
+export const IconMinus = (p: IconProps) => base(p, <path d="M5 12h14" />);
+export const IconCopy = (p: IconProps) =>
+  base(p, (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M15 5.5A1.5 1.5 0 0 0 13.5 4H5.5A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15" />
+    </>
+  ));
+export const IconEyeOff = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 6.2A9.7 9.7 0 0 1 12 6c5 0 9 4.5 9 6 0 .5-.6 1.6-1.6 2.7M6.4 8.1C4.6 9.4 3.5 11 3 12c1 1.5 5 6 9 6 1.3 0 2.6-.3 3.8-.9" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </>
+  ));
+/** 自动换行（折返箭头）。 */
+export const IconWrap = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M4 7h12a4 4 0 0 1 0 8H7" />
+      <path d="M9 12l-2.5 3L9 18" />
+    </>
+  ));
+/** 提交：一个圆点（与 ccweb 的 IconGitCommit 同形）。 */
+export const IconGitCommit = (p: IconProps) =>
+  base(p, (
+    <>
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M3 12h5.8M15.2 12H21" />
+    </>
+  ));
+/** 拉取（向下箭头入托盘）。 */
+export const IconGitPull = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M12 3v11" />
+      <path d="M8 10.5l4 4 4-4" />
+      <path d="M4 19h16" />
+    </>
+  ));
+/** 推送（向上箭头出托盘）。 */
+export const IconGitPush = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M12 14V3" />
+      <path d="M8 6.5l4-4 4 4" />
+      <path d="M4 19h16" />
+    </>
+  ));
+export const IconClear = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M4 7h16" />
+      <path d="M9 7V4h6v3" />
+      <path d="M6 7l1 13h10l1-13" />
+    </>
+  ));
+export const IconPaste = (p: IconProps) =>
+  base(p, (
+    <>
+      <rect x="6" y="4" width="12" height="17" rx="2" />
+      <path d="M9 4V2.8h6V4" />
+    </>
+  ));

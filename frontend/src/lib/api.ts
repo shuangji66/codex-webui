@@ -237,3 +237,82 @@ export interface InfoResp {
 }
 
 export type { ModelInfo, ProviderListResponse };
+
+/** 带状态码与响应体的请求错误（对齐 ccweb 的 ApiError）。 */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+
+  constructor(status: number, message: string, body: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** 带鉴权头的 fetch 封装（返回 JSON）。 */
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const tok = getToken();
+  if (tok) headers.set("Authorization", `Bearer ${tok}`);
+  const res = await fetch(apiUrl(path), { ...init, headers, cache: "no-store" });
+  const text = await res.text();
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = text;
+  }
+  if (!res.ok) {
+    const msg =
+      body && typeof body === "object" && "error" in body
+        ? String((body as Record<string, unknown>).error)
+        : `HTTP ${res.status}`;
+    if (res.status === 401) window.dispatchEvent(new CustomEvent("codexwebui:unauthorized"));
+    throw new ApiError(res.status, msg, body);
+  }
+  return body as T;
+}
+
+/** 错误文本（非 Error 也给一句可读的话）。 */
+export function errText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "string") return e;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+
+/** 内置终端的 WebSocket 地址：按终端 id 附着到服务端持有的会话（token 走 query）。 */
+export function terminalWsUrl(id: string): string {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const tok = getToken();
+  const base = `${proto}//${location.host}${apiUrl("/ws/terminal")}?id=${encodeURIComponent(id)}`;
+  return tok ? `${base}&token=${encodeURIComponent(tok)}` : base;
+}
+
+/** 旧入口：按 cwd 一次建连内创建并附着（不传 id）。 */
+export function terminalWsUrlForCwd(cwd: string): string {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const tok = getToken();
+  const base = `${proto}//${location.host}${apiUrl("/ws/terminal")}?cwd=${encodeURIComponent(cwd)}`;
+  return tok ? `${base}&token=${encodeURIComponent(tok)}` : base;
+}
+
+/** 工作区文件的下载地址（文件原样、目录打包 zip；token 只能走 query）。 */
+export function fsDownloadUrl(cwd: string, path: string): string {
+  const tok = getToken();
+  const base = `${apiUrl("/api/fs/download")}?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(path)}`;
+  return tok ? `${base}&token=${encodeURIComponent(tok)}` : base;
+}
+
+/** 图片 / PDF 的 inline 预览地址（token 走 query）。 */
+export function rawFileUrl(cwd: string, path: string): string {
+  const tok = getToken();
+  const base = `${apiUrl("/api/fs/raw")}?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(path)}`;
+  return tok ? `${base}&token=${encodeURIComponent(tok)}` : base;
+}
