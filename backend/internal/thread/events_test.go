@@ -544,3 +544,62 @@ func TestItemStartedOuterTimestampWins(t *testing.T) {
 		t.Fatalf("应以通知外层 startedAtMs 为准，实际 %d", it.StartedAtMs)
 	}
 }
+
+// turn/steer 打断半截流式输出时，被掐断的 agentMessage 只有 item/started（永远不 complete），
+// 且不在 turn/completed 的 items 里（0.180.0 实测）。轮末应把它清掉，同时保留同轮其它 item。
+func TestSteerPrunesUnfinishedAgentMessageOnTurnCompleted(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+
+	th.HandleNotification("turn/started", json.RawMessage(`{"threadId":"t1","turn":{"id":"turn1","status":"inProgress","items":[]}}`))
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":1000,
+		"item":{"id":"u1","type":"userMessage","content":[{"type":"text","text":"原问题"}]}
+	}`))
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":1100,
+		"item":{"id":"a_old","type":"agentMessage","text":""}
+	}`))
+	th.HandleNotification("item/agentMessage/delta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"a_old","delta":"半截回答"
+	}`))
+	// 插话 userMessage：及时完成。
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":2000,
+		"item":{"id":"u2","type":"userMessage","content":[{"type":"text","text":"插话"}]}
+	}`))
+	th.HandleNotification("item/completed", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","completedAtMs":2001,
+		"item":{"id":"u2","type":"userMessage","content":[{"type":"text","text":"插话"}]}
+	}`))
+	// turn/completed：实测只带最终的 agentMessage（连 userMessage 都不带）。
+	th.HandleNotification("turn/completed", json.RawMessage(`{
+		"threadId":"t1",
+		"turn":{"id":"turn1","status":"completed","completedAt":20,"durationMs":19,
+			"items":[{"id":"a_new","type":"agentMessage","text":"最终回答","completedAtMs":19000,"startedAtMs":18000}]}
+	}`))
+
+	snap := th.Snapshot()
+	if len(snap.Turns) != 1 {
+		t.Fatalf("应有一轮，实际 %d", len(snap.Turns))
+	}
+	ids := map[string]bool{}
+	for _, it := range snap.Turns[0].Items {
+		ids[it.ID] = true
+	}
+	if ids["a_old"] {
+		t.Fatalf("被插话打断的半截 agentMessage 应被清理: %+v", snap.Turns[0].Items)
+	}
+	if !ids["u1"] || !ids["u2"] || !ids["a_new"] {
+		t.Fatalf("用户消息与最终回答都应保留: %+v", ids)
+	}
+	hasPruned := false
+	for _, e := range em.events {
+		if e.kind == KindItemsPruned {
+			hasPruned = true
+		}
+	}
+	if !hasPruned {
+		t.Fatal("应广播 items/pruned 让前端同步清掉")
+	}
+}

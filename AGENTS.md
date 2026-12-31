@@ -410,6 +410,32 @@ frontend/
       `TestFetchAllTurnsPaginates`）、`usagestat/usage_test.go`、`gateway/usage_api_test.go`、
       `gateway/decode_stats_test.go`、`frontend/src/lib/usage.test.ts`、`frontend/src/components/chat/UsageStats.test.tsx`。
 
+
+31. **插话走 `turn/steer`、排队在本地队列管理（`gateway/queue.go`），不要复用 `turn/start` 做插话，也不要用 codex 自带队列**：
+    - **活跃轮里调 `turn/start` 不报错**，而是把输入并进当前轮（返回同一个 turnId），**同时还会
+      把 `model` / `effort` / `collaborationMode` 顺手改到 thread 上**（0.180.0 实测）→ 插话必须走
+      `turn/steer`（`Manager.SteerTurnWithClientID`，`clientUserMessageId` 会回填到 `userMessage.clientId`）；
+    - codex 自带 `thread/queue/*`（experimentalApi 专属）：空闲时 `add` **立刻起一轮**、自然轮末无条件
+      自动 drain、通知只有 threadId → 不用它。本地队列放网关侧按会话串行（`convQueueState.opMu`）管理，
+      落盘 `<dataDir>/message_queues.json`（重启后 paused，由用户恢复），变更经 `Hub.Emit(threadID,
+      "queue/changed", view)` 广播给所有订阅者；自动派发只由 `manager.SetThreadNotificationHook` 观察
+      到 `turn/completed`（状态更新**之后**调用，hook 内不能同步发 RPC）触发，一次只派队首一条；
+      手动 `interrupt` 成功后调 `pauseQueueForThread` 暂停队列（保留消息，点「继续队列」恢复）；
+    - **插话投递窗口竞态**：`turn/steer` 在空闲时返回 `-32600 no active turn to steer`，工具/审批期间
+      调用成功但输入要等工具/审批结束才注入（`userMessage` item 那时才发 `item/started`）。所以：
+      前端点插话后先挂乐观回显（`steer/echo` WS 广播同步到其它标签页），按 `clientId` 精确对账退休，
+      排队消息只进 QueueDock、不占对话流；后端 `deliverMessage` 遇窗口已关错误自动回落 `turn/start`；
+    - **被插话/interrupt 打断的半截 `agentMessage` 永远没有 `item/completed`**，也不在 `turn/completed.items`
+      里（`turn/completed.items` 实测连首条 userMessage 都不一定带，不能整表覆盖！）：
+      `thread/events.go` 的 `onTurnCompleted` 负责把该轮 `CompletedAtMs == 0` 的 `agentMessage` 清掉并广播
+      `items/pruned`；
+    - **前端 `applyEvent` 的每个 case 返回必须写 `{ ...state, snapshot: … }`**：原本各分支是字面量
+      `{ snapshot, pending }` 返回，加上 `queue`/`echoes` 字段后漏展开 `...state` 会被下一条 WS `item/delta`
+      当场抹掉（`threadState.test.ts` 有回归测试）；
+    - 忙碌时投递偏好是 `settings.busyEnterBehavior`（`queue` 默认 / `steer`），普通 Enter / 主按钮走它，
+      `Cmd/Ctrl+Enter` 强制插话（空草稿 + 队列非空时把整队插话）。
+    - 回归测试：`gateway/queue_test.go`、`thread/events_test.go`（`TestSteerPrunesUnfinishedAgentMessageOnTurnCompleted`）、
+      `frontend/src/lib/submission.test.ts`、`frontend/src/store/threadState.test.ts`。
 ## 4. 飞牛与双通道约定
 
 1. **uid 只认 `unix` 通道的 `X-Trim-Userid`**：`ChannelHandler(ChannelUnix, base)` 包装的请求才允许读这个头；

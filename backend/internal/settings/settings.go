@@ -74,6 +74,10 @@ type Settings struct {
 	// DefaultPermissionPreset 是默认权限档位（4 档预设之一，见 permissions.go）。
 	// 这是权威字段：DefaultSandbox / DefaultApprovalPolicy 只是它的三维镜像（读旧配置迁移用）。
 	DefaultPermissionPreset string `json:"defaultPermissionPreset,omitempty"`
+	// BusyEnterBehavior 是「对话运行中按 Enter / 点主发送按钮」的投递方式：
+	// queue（排队，下一轮发）或 steer（插话，注入当前轮）。Cmd/Ctrl+Enter 始终用另一档。
+	// 默认 queue（与 dsh 一致）。
+	BusyEnterBehavior string `json:"busyEnterBehavior,omitempty"`
 	// DefaultSandbox / DefaultApprovalPolicy 是旧版的两维默认权限（只读兼容）：
 	// 写入时以 DefaultPermissionPreset 为准，读取时由它推导出来。
 	DefaultSandbox        string `json:"defaultSandbox,omitempty"`
@@ -166,6 +170,7 @@ type Public struct {
 	DefaultSandbox          string    `json:"defaultSandbox,omitempty"`
 	DefaultApprovalPolicy   string    `json:"defaultApprovalPolicy,omitempty"`
 	AllowedRoots            []string  `json:"allowedRoots,omitempty"`
+	BusyEnterBehavior       string    `json:"busyEnterBehavior"`
 	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
 	ProxyURL         string `json:"proxyUrl"`
 	SearchBaseURL    string `json:"searchBaseUrl"`
@@ -198,6 +203,7 @@ type Patch struct {
 	DefaultSandbox          *string    `json:"defaultSandbox"`
 	DefaultApprovalPolicy   *string    `json:"defaultApprovalPolicy"`
 	AllowedRoots            *[]string  `json:"allowedRoots"`
+	BusyEnterBehavior       *string    `json:"busyEnterBehavior"`
 
 	ProxyURL         *string `json:"proxyUrl"`
 	SearchBaseURL    *string `json:"searchBaseUrl"`
@@ -246,6 +252,9 @@ func (s *Settings) Normalize() {
 		s.SearchBingMarket = ""
 	}
 	s.normalizePermission()
+	if s.BusyEnterBehavior != "steer" {
+		s.BusyEnterBehavior = "queue"
+	}
 	s.Selected.Provider = strings.TrimSpace(s.Selected.Provider)
 	s.Selected.Model = strings.TrimSpace(s.Selected.Model)
 	s.Selected.Effort = strings.TrimSpace(s.Selected.Effort)
@@ -376,6 +385,7 @@ func (s Settings) public() Public {
 		DefaultSandbox:          s.DefaultSandbox,
 		DefaultApprovalPolicy:   s.DefaultApprovalPolicy,
 		AllowedRoots:            s.AllowedRoots,
+		BusyEnterBehavior:       s.BusyEnterBehavior,
 		ProxyURL:                s.ProxyURL,
 		SearchBaseURL:           s.SearchBaseURL,
 		SearchAPIKeySet:         s.SearchAPIKey != "",
@@ -458,6 +468,12 @@ func (st *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.AllowedRoots != nil {
 		next.AllowedRoots = *p.AllowedRoots
+	}
+	if p.BusyEnterBehavior != nil {
+		if *p.BusyEnterBehavior != "queue" && *p.BusyEnterBehavior != "steer" {
+			return Public{}, fmt.Errorf("busyEnterBehavior 只能是 queue 或 steer")
+		}
+		next.BusyEnterBehavior = *p.BusyEnterBehavior
 	}
 	if p.ProxyURL != nil {
 		proxy, err := NormalizeProxyURL(*p.ProxyURL)

@@ -31,6 +31,8 @@ import {
 import { cleanPath, workspaceIndexOf } from "../../lib/workspaces";
 import { baseName } from "../../lib/fsBrowse";
 import { useTouchLayout } from "../../lib/touchLayout";
+import { resolveKeySubmit, resolveSubmitMode, type SubmitMode } from "../../lib/submission";
+import { QueueDock } from "./QueueDock";
 
 // Composer 对齐 ccweb 的输入框：
 //   - 一张大圆角卡片（bg-canvas + border-line + shadow-soft），顶部文本区，底部工具条；
@@ -61,6 +63,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const byThread = useAppStore((s) => s.byThread);
 
   const sendMessage = useAppStore((s) => s.sendMessage);
+  const queueAction = useAppStore((s) => s.queueAction);
+  const busyEnterPref = useAppStore((s) => s.busyEnterPref);
   const interrupt = useAppStore((s) => s.interrupt);
   const updateConvSettings = useAppStore((s) => s.updateConversationSettings);
   const selectModel = useAppStore((s) => s.selectModel);
@@ -139,6 +143,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   }, [turns]);
   const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
   const isRunning = activeTurn != null || (snapshot?.status === "active" && turns.length > 0);
+  const queue = ts?.queue;
+  const queueCount = queue?.items?.length ?? 0;
+  const canSteerQueue = isRunning && queueCount > 0 && !text.trim() && attachments.length === 0;
+  const primaryMode: SubmitMode = resolveSubmitMode(busyEnterPref, isRunning, false);
 
   // 当前工作目录（对话绑定的 cwd 优先，草稿页用当前工作区）
   const curCwd = cleanPath(snapshot?.meta.cwd || conv?.cwd || currentWorkspace);
@@ -160,9 +168,16 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     };
   }, [curCwd]);
 
-  const submit = async () => {
+  const submit = async (modeOverride?: SubmitMode) => {
     const t = text.trim();
-    if (!t && attachments.length === 0) return;
+    // 空草稿 + Cmd/Ctrl+Enter（强制模式）且队列里有消息：把排队消息全部插话发出去（对齐 dsh）。
+    if (!t && attachments.length === 0) {
+      if (modeOverride && canSteerQueue) {
+        await queueAction("steerAll");
+      }
+      return;
+    }
+    const mode: SubmitMode = modeOverride || primaryMode;
     const input: TurnInputItem[] = attachments.map((a) => {
       switch (a.kind) {
         case "image":
@@ -173,9 +188,17 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           return { type: "mention", name: a.name, path: a.path } as const;
       }
     });
+    // 失败时把草稿与附件放回输入框（对齐 dsh 的草稿保留语义）。
+    const prevText = text;
+    const prevAtt = attachments;
     setText("");
     setAttachments([]);
-    await sendMessage(t, input.length ? input : undefined);
+    try {
+      await sendMessage(t, input.length ? input : undefined, mode);
+    } catch {
+      setText(prevText);
+      setAttachments(prevAtt);
+    }
   };
 
   const onPermission = async (key: PermissionPresetKey) => {
@@ -376,13 +399,20 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          const native = e.nativeEvent;
+          if (native.altKey || (native.getModifierState && native.getModifierState("AltGraph")) || (native.ctrlKey && native.metaKey)) return;
+          const mode = resolveKeySubmit(native, busyEnterPref, isRunning);
+          if (mode) {
             e.preventDefault();
-            void submit();
+            void submit(mode);
           }
         }}
         rows={3}
-        placeholder="给 Codex 发消息，或输入 / 使用命令…"
+        placeholder={
+          canSteerQueue
+            ? "Ctrl/Cmd+Enter 把排队消息全部插话发送…"
+            : "给 Codex 发消息，或输入 / 使用命令…"
+        }
         className="w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[14px] text-ink placeholder:text-faint outline-none pointer-coarse:text-[16px]"
       />
 
@@ -463,8 +493,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             type="button"
             disabled={sendDisabled}
             onClick={() => void submit()}
-            aria-label="发送"
-            title="发送（Enter）"
+            aria-label={isRunning && text.trim() ? (primaryMode === "steer" ? "插话发送" : "排队发送") : "发送"}
+            title={
+              isRunning && text.trim()
+                ? primaryMode === "steer"
+                  ? `插话发送（Enter，插进当前轮）\nCtrl/Cmd+Enter：排队发送`
+                  : `排队发送（Enter，下一轮发送）\nCtrl/Cmd+Enter：插话发送`
+                : "发送（Enter）"
+            }
             className="flex h-8 w-8 items-center justify-center rounded-full bg-brand text-on-brand transition hover:bg-brand-hover disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
           >
             <IconSend size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
@@ -510,16 +546,18 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           </div>
         )}
 
+        {queueCount > 0 && <QueueDock queue={queue} running={isRunning} />}
+
         {card}
 
         {/* 触屏无物理键盘，Enter 提示没有意义；用量块仍照常显示。
-            左半边是操作提示（手机上整格不渲染），右边是轮数 / 累计 / 占用圆环
-            （对齐 ccweb 的 footer：整块一个按钮，点开看明细）。 */}
+            左半边是操作提示（手机上整格不渲染），右边是轮数 / 累计 / 占用圆环。 */}
         <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10.5px] text-faint">
-          {/* 触屏没有物理键盘，Enter 提示不显示（与 ccweb 同口径）。 */}
           {!touch && (
             <span className="hidden min-w-0 flex-1 truncate sm:inline">
-              {isRunning ? "正在生成…" : "Enter 发送 · Shift+Enter 换行"}
+              {isRunning
+                ? `Enter ${busyEnterPref === "steer" ? "插话发送" : "排队发送"} · Ctrl/Cmd+Enter ${busyEnterPref === "steer" ? "排队" : "插话"}`
+                : "Enter 发送 · Shift+Enter 换行"}
             </span>
           )}
           <UsageStats

@@ -330,5 +330,7 @@ func (s *Server) wsInterrupt(c *wsClient, data json.RawMessage) {
 	_ = json.Unmarshal(data, &body)
 	if err := s.deps.Manager.InterruptTurn(topic, body.TurnID); err != nil {
 		c.SendJSON(map[string]any{"kind": "error", "data": map[string]any{"message": "中断失败: " + err.Error()}})
+		return
 	}
+	s.pauseQueueForThread(topic)
 }

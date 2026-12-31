@@ -26,6 +26,7 @@ import {
   type SettingsPatch,
 } from "../lib/api";
 import { applyEvent, applySnapshot, type ThreadState } from "./threadState";
+import { retireEchoes, upsertEcho, type PendingEcho, type QueueView, type SubmitMode } from "../lib/submission";
 import { useRuntimeRegistryStore } from "./useRuntimeRegistryStore";
 import { useMcpStore } from "./useMcpStore";
 import { wsUrl } from "../lib/runtime";
@@ -128,8 +129,18 @@ export interface AppState {
   archiveConversation: (id: string, archived: boolean) => Promise<void>;
   /** 重排工作区白名单（侧栏拖拽 / 菜单上移下移）。 */
   reorderWorkspaces: (paths: string[]) => Promise<void>;
-  /** 发送一条消息（可带结构化输入项：图片 / 技能）。 */
-  sendMessage: (text: string, input?: TurnInputItem[]) => Promise<void>;
+  /** 发送一条消息（mode="queue" 排队 / "steer" 插话，默认可由 busyEnter 偏好决定）。 */
+  sendMessage: (text: string, input?: TurnInputItem[], mode?: SubmitMode) => Promise<void>;
+  /** 对待发送队列的操作（edit / remove / clear / steer / steerAll / resume）。 */
+  queueAction: (
+    action: "update" | "remove" | "clear" | "steer" | "steerAll" | "resume",
+    opts?: { itemId?: string; text?: string },
+  ) => Promise<void>;
+  /** 从后端拉一次队列视图（打开会话时同步多设备队列）。 */
+  loadQueue: (convId: string) => Promise<void>;
+  /** 运行中普通 Enter / 主按钮的默认投递模式（服务端 settings.busyEnterBehavior）。 */
+  busyEnterPref: SubmitMode;
+  setBusyEnterPref: (pref: SubmitMode) => Promise<void>;
   interrupt: () => Promise<void>;
   resolveApproval: (requestId: string, result: unknown, error?: string) => Promise<void>;
   updateConversationSettings: (patch: Partial<Conversation>) => Promise<void>;
@@ -265,6 +276,8 @@ function applyPatchToThread(byThread: Record<string, ThreadState>, threadId: str
 function mergeFullSnapshot(byThread: Record<string, ThreadState>, threadId: string, snap: Snapshot) {
   const prev = byThread[threadId];
   const next = applySnapshot(snap);
+  next.queue = prev?.queue;
+  next.echoes = prev?.echoes;
   // 若已有实时 turns 且 snapshot 的 turns 为空（订阅瞬间还没拉历史），保留现有的。
   if (prev?.snapshot && prev.snapshot.turns.length > 0 && snap.turns.length === 0) {
     next.snapshot!.turns = prev.snapshot.turns as Turn[];
@@ -279,6 +292,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeConversationId: null,
   doneIds: {},
   byThread: {},
+  busyEnterPref: "queue",
   workspaces: [],
   currentWorkspace: "",
   newChatDraft: false,
@@ -337,6 +351,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         // 模型 / 推理等级只认服务端 settings.selected（对齐 ccweb / dsh）：
         // 本地不存一份，免得两处各说各话（刷新后旧值会把新选的盖掉）。
         const sel = st.selected;
+        const busyPref: SubmitMode = st.busyEnterBehavior === "steer" ? "steer" : "queue";
+        set({ busyEnterPref: busyPref });
         return {
           draftSettings: {
             model: sel?.model || "",
@@ -467,6 +483,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       if (local.threadId) {
         get().subscribeThread(local.threadId);
+        void get().loadQueue(id);
       }
     } catch (e) {
       set({ errorBanner: (e as Error).message });
@@ -550,9 +567,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  sendMessage: async (text: string, input?: TurnInputItem[]) => {
+  sendMessage: async (text: string, input?: TurnInputItem[], mode?: SubmitMode) => {
     const s = get();
     let convId = s.activeConversationId;
+    const deliverMode: SubmitMode = mode || (get().busyEnterPref || "queue");
 
     set({ busy: true, errorBanner: null });
     try {
@@ -568,11 +586,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           sandbox: d.sandbox,
           approvalPolicy: d.approvalPolicy,
           approvalsReviewer: d.approvalsReviewer,
-          // Plan 模式是逐轮的（collaborationMode 会延续到后续轮次），不写进会话记录。
+          // Plan 模式逐轮生效，不写进会话记录。
         });
         convId = res.data.id;
-        // 新对话页（按工作区分桶）落地成真实对话：右栏那一排标签跟着搬到新 id 下，
-        // 否则首次发送后右栏会凭空重置（里面还挂着跑着的终端）。
         adoptDraftRightTabsScope(s.currentWorkspace, convId);
         set((st) => ({
           conversations: [res.data, ...st.conversations],
@@ -584,31 +600,90 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       // Plan 模式逐轮生效：每轮都显式发 plan 布尔（true/false），后端据此组
-      // collaborationMode。不能只发 true——这个字段会延续到后续轮次，关掉时必须显式发
-      // mode:"default"（0.180.0 实测）。
-      const body: Record<string, unknown> = { text, plan: get().draftSettings.planMode };
+      // collaborationMode。只有「起新轮」时后端才用它；steer 插话不改当前轮 Plan。
+      const body: Record<string, unknown> = { text, plan: get().draftSettings.planMode, mode: deliverMode };
       if (input && input.length > 0) body.input = input;
 
-      const res = await apiPost<SendResp>(`/api/conversation/${encodeURIComponent(convId!)}/send`, body);
+      const res = await apiPost<SendResp>(`/api/conversation/${encodeURIComponent(convId)}/send`, body);
       set((st) => {
         let byThread = st.byThread;
-        if (res.snapshot) {
-          // 发送成功后以后端快照为基准，但保留客户端已有的实时 turns（避免闪空）。
-          byThread = mergeFullSnapshot(st.byThread, res.threadId, res.snapshot);
+        const tid = res.threadId;
+        if (tid && res.snapshot) {
+          byThread = mergeFullSnapshot(byThread, tid, res.snapshot);
         }
         const conversations = st.conversations.map((c) =>
           c.id === convId ? { ...c, ...res.data } : c,
         );
+        if (tid) {
+          const cur = byThread[tid] || { snapshot: null, pending: [] };
+          const nextThread: ThreadState = { ...cur };
+          if (res.queue) nextThread.queue = res.queue;
+          // 乐观回显：起新轮 / 插话成功后立刻挂气泡，按 clientId 与 codex userMessage item 对账退休。
+          // 进 QueueDock 的排队项不回显到对话流。若 steer/echo 广播先到，保留它更早的创建时间。
+          const cid = res.clientUserMessageId || "";
+          if (cid && !res.queueItem) {
+            const prev = (nextThread.echoes || []).find((e) => e.clientUserMessageId === cid);
+            const echo: PendingEcho = {
+              localId: `echo-${cid}`,
+              clientUserMessageId: cid,
+              text,
+              placement: res.steered ? "steering" : "transcript",
+              createdAt: prev?.createdAt ?? Date.now(),
+            };
+            nextThread.echoes = upsertEcho(nextThread.echoes, echo);
+          }
+          byThread = { ...byThread, [tid]: nextThread };
+        }
         return { byThread, conversations };
       });
       get().subscribeThread(res.threadId);
-      // 刷新标题等元数据
       void get().loadConversations();
     } catch (e) {
       set({ errorBanner: (e as Error).message });
+      throw e;
     } finally {
       set({ busy: false });
     }
+  },
+
+  loadQueue: async (convId: string) => {
+    try {
+      const q = await apiGet<QueueView>(`/api/conversation/${encodeURIComponent(convId)}/queue`);
+      const tid = q.threadId || get().conversations.find((c) => c.id === convId)?.threadId;
+      if (!tid) return;
+      set((st) => {
+        const cur = st.byThread[tid] || { snapshot: null, pending: [] };
+        return { byThread: { ...st.byThread, [tid]: { ...cur, queue: q } } };
+      });
+    } catch {
+      // 队列拉取失败不阻塞对话
+    }
+  },
+
+  queueAction: async (action, opts) => {
+    const st = get();
+    const conv = st.conversations.find((c) => c.id === st.activeConversationId);
+    if (!conv) return;
+    try {
+      const res = await apiPost<{ queue?: QueueView } & QueueView>(
+        `/api/conversation/${encodeURIComponent(conv.id)}/queue`,
+        { action, itemId: opts?.itemId, text: opts?.text },
+      );
+      const q: QueueView | undefined = res.queue || (res.items ? (res as QueueView) : undefined);
+      if (q && conv.threadId) {
+        set((s) => {
+          const cur = s.byThread[conv.threadId!] || { snapshot: null, pending: [] };
+          return { byThread: { ...s.byThread, [conv.threadId!]: { ...cur, queue: q } } };
+        });
+      }
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+    }
+  },
+
+  setBusyEnterPref: async (pref: SubmitMode) => {
+    set({ busyEnterPref: pref });
+    await apiPost("/api/settings", { busyEnterBehavior: pref });
   },
 
   interrupt: async () => {
@@ -621,6 +696,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!active) return;
     try {
       await apiPost(`/api/thread/${encodeURIComponent(conv.threadId)}/interrupt`, { turnId: active.id });
+      void get().loadQueue(conv.id);
     } catch (e) {
       set({ errorBanner: (e as Error).message });
     }
@@ -877,6 +953,30 @@ export const useAppStore = create<AppState>((set, get) => ({
         void useMcpStore.getState().load();
         return;
       }
+      if (msg.kind === "queue/error") {
+        const m = (msg.data as { message?: string } | undefined)?.message;
+        if (m) set({ errorBanner: m });
+        return;
+      }
+      if (msg.kind === "steer/echo") {
+        const tid = msg.threadId;
+        const d = (msg.data ?? {}) as { clientUserMessageId?: string; text?: string };
+        if (tid && d.clientUserMessageId && typeof d.text === "string") {
+          set((s) => {
+            const prev = s.byThread[tid] || { snapshot: null, pending: [] };
+            const cid = d.clientUserMessageId!;
+            const echo: PendingEcho = {
+              localId: `echo-${cid}`,
+              clientUserMessageId: cid,
+              text: d.text!,
+              placement: "steering",
+              createdAt: Date.now(),
+            };
+            return { byThread: { ...s.byThread, [tid]: { ...prev, echoes: upsertEcho(prev.echoes, echo) } } };
+          });
+        }
+        return;
+      }
       if (msg.kind === "snapshot") {
         const tid = msg.threadId;
         if (tid) {
@@ -889,7 +989,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         const kind = msg.kind;
         const data = msg.data;
         set((s) => {
-          const next: Partial<AppState> = { byThread: applyPatchToThread(s.byThread, tid, kind, data) };
+          const patched = applyPatchToThread(s.byThread, tid, kind, data);
+          if (kind === "item/completed" || kind === "item/started" || kind === "turn/completed") {
+            const ts = patched[tid];
+            if (ts?.echoes?.length) {
+              const alive = retireEchoes(ts.echoes, ts.snapshot?.turns || [], kind === "turn/completed");
+              if (alive.length !== ts.echoes.length) {
+                patched[tid] = { ...ts, echoes: alive };
+              }
+            }
+          }
+          const next: Partial<AppState> = { byThread: patched };
           // 提问被答掉（本端提交 / 另一台设备答掉 / codex 自己收尾）：清掉本地草稿。
           if (kind === "approval/resolved") {
             const rid = ((data ?? {}) as { requestId?: unknown }).requestId;

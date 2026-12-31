@@ -125,7 +125,8 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 				_ = s.deps.Manager.DeleteThread(rec.ThreadID)
 				_ = s.deps.Manager.Unsubscribe(rec.ThreadID)
 			}
-			// 这条对话拥有的终端也一起结束（终端按对话归属，删除后不该留下无主 shell）。
+			// 这条对话拥有的终端与排队消息也一起清理。
+			s.deleteQueueForConversation(id)
 			if s.deps.Terminals != nil {
 				s.deps.Terminals.CloseConversation(id)
 			}
@@ -158,6 +159,8 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 	case "send":
 		s.sendConversationMessage(w, r, rec)
+	case "queue":
+		s.handleConversationQueue(w, r, rec)
 	case "rename":
 		var body struct {
 			Title string `json:"title"`
@@ -325,9 +328,10 @@ func (s *Server) ensureSubscribed(rec conversation.Record) (threadMeta, error) {
 	return threadMeta{ID: meta.ID}, nil
 }
 
-// sendConversationMessage 发一条消息：
-//   - 草稿会话先调 thread/start 创建 codex thread，回填映射表；
-//   - 然后调 turn/start（带会话级 model/effort/sandbox/approvalPolicy/collaborationMode 覆盖）。
+// sendConversationMessage 发一条消息（本地队列串行调度）：
+//   - mode 省略（"queue"）：空闲时直接起新轮；运行中入本地待发送队列（自然轮末自动派发）；
+//   - mode="steer"：运行中调 turn/steer 插进当前轮（不改本轮模型/权限/Plan）；若刚好赶上当前轮
+//     结束（竞态）或当前空闲，自动回落 turn/start 起新轮。
 func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request, rec conversation.Record) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
@@ -335,12 +339,11 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 	}
 	var body struct {
 		Text string `json:"text"`
-		// Input 是 turn/start 的结构化输入项（text / localImage / skill / mention）。
-		// 传了它就按它发（Text 仍用于标题推导与「不能为空」校验）；不传时用 Text 拼一个 text 项。
+		// Input 是结构化输入项（text / localImage / skill / mention）。
 		Input []any `json:"input,omitempty"`
-		// Plan 是「本轮是否进 Plan 模式」（逐轮开关，nil = 沿用会话记录里的设置）。
-		// 不能只表达「开启」：collaborationMode 会延续到后续轮次，关掉时必须显式发
-		// mode:"default"，否则下一轮仍是 plan（0.180.0 实测）。
+		// Mode 是投递意图：queue（排队）或 steer（插话），默认 queue。
+		Mode string `json:"mode,omitempty"`
+		// Plan 是「本轮是否进 Plan 模式」（仅新轮生效；插话沿用当前轮 Plan）。
 		Plan              *bool `json:"plan,omitempty"`
 		CollaborationMode any   `json:"collaborationMode,omitempty"`
 	}
@@ -348,7 +351,6 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
 		return
 	}
-	// 允许只发图片 / skill 不带正文：输入项里有非 text 项也算有效消息。
 	hasNonText := false
 	for _, it := range body.Input {
 		if m, ok := it.(map[string]any); ok {
@@ -363,68 +365,35 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 1. 确保有 codex thread。
-	if rec.ThreadID == "" {
-		meta, err := s.deps.Manager.StartThread(manager.ThreadConfig{
-			Cwd:               rec.Cwd,
-			Model:             rec.Model,
-			ModelProvider:     rec.ModelProvider,
-			Sandbox:           rec.Sandbox,
-			ApprovalPolicy:    rec.ApprovalPolicy,
-			ApprovalsReviewer: rec.ApprovalsReviewer,
-		})
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建会话失败: " + err.Error()})
-			return
-		}
-		_ = s.deps.Conversations.BindThread(rec.ID, meta.ID)
-		rec.ThreadID = meta.ID
-		// 首次发送时把首条消息作为默认标题（未显式设标题的话）。
-		if rec.Title == "" {
-			title := body.Text
-			if len([]rune(title)) > 40 {
-				title = string([]rune(title)[:40])
-			}
-			_ = s.deps.Conversations.Update(rec.ID, func(r *conversation.Record) { r.Title = title })
-			rec, _ = s.deps.Conversations.Get(rec.ID)
-		}
-	} else {
-		// 已存在的 thread：确保订阅在内存里（否则通知不会累积）。
-		// 不传 modelProvider：resume 时传与 thread 不一致的提供商会报
-		// "Cannot change this thread's model provider from `x` to `y` on resume."，
-		// 而 thread 自己记住的提供商在 resume 后仍然生效（0.180.0 实测）。
-		if s.deps.Manager.Thread(rec.ThreadID) == nil {
-			_, err := s.deps.Manager.ResumeThread(rec.ThreadID, manager.ThreadConfig{
-				Cwd: rec.Cwd, Model: rec.Model, ApprovalPolicy: rec.ApprovalPolicy,
-				ApprovalsReviewer: rec.ApprovalsReviewer, Sandbox: rec.Sandbox,
-			}, true)
-			if err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "恢复会话失败: " + err.Error()})
-				return
-			}
-		}
-	}
-
-	// 2. 组 turn/start 参数。
-	threadModel := ""
-	if th := s.deps.Manager.Thread(rec.ThreadID); th != nil {
-		threadModel = th.Meta().Model
-	}
-	cfg, err := buildTurnConfig(rec, body.Text, body.Input, body.Plan, body.CollaborationMode, threadModel)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	turnID, err := s.deps.Manager.StartTurn(rec.ThreadID, cfg)
+	delivery, err := s.deliverMessage(rec, body.Text, body.Input, body.Plan, body.CollaborationMode, body.Mode)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "发送失败: " + err.Error()})
 		return
 	}
 
-	updated, _ := s.deps.Conversations.Get(rec.ID)
-	out := map[string]any{"data": updated, "threadId": rec.ThreadID, "turnId": turnID}
-	if th := s.deps.Manager.Thread(rec.ThreadID); th != nil {
-		out["snapshot"] = th.Snapshot()
+	recID := rec.ID
+	updated, _ := s.deps.Conversations.Get(recID)
+	out := map[string]any{
+		"data":     updated,
+		"threadId": delivery.ThreadID,
+		"mode":     delivery.Mode,
+		"steered":  delivery.Steered,
+		"started":  delivery.Started,
+		"queue":    delivery.Queue,
+	}
+	if delivery.ClientUserMessageID != "" {
+		out["clientUserMessageId"] = delivery.ClientUserMessageID
+	}
+	if delivery.TurnID != "" {
+		out["turnId"] = delivery.TurnID
+	}
+	if delivery.QueueItem != nil {
+		out["queueItem"] = delivery.QueueItem
+	}
+	if delivery.ThreadID != "" && s.deps.Manager != nil {
+		if th := s.deps.Manager.Thread(delivery.ThreadID); th != nil {
+			out["snapshot"] = th.Snapshot()
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot, Turn } from "../../transport/types";
 import { ItemCard } from "./ItemCard";
+import type { PendingEcho } from "../../lib/submission";
 import { ProcessGroup, TurnCollapse } from "./ProcessGroup";
 import { agentMessageText, fileChangeView } from "../../lib/items";
 import { IconChevronDown } from "../common/Icons";
@@ -28,7 +29,14 @@ import { useCollapseTiming, useFoldedReplies, useProcessView } from "../../lib/v
 //     点那一行才按档位把思考与工具调用还原回原位；
 //   - **收起后的回复**：`all` 保留阶段回复（过渡正文），`final` 只留最后一条回答，
 //     过渡正文随过程一起隐藏（只对收起的轮次生效，点开即回来）。
-export function MessageList({ snapshot }: { snapshot: Snapshot }) {
+export function MessageList({
+  snapshot,
+  echoes,
+}: {
+  snapshot: Snapshot;
+  /** 本地乐观回显（插话尚未被 codex 消费 / 新消息尚未落库），挂在对话尾部。 */
+  echoes?: PendingEcho[];
+}) {
   const scroller = useRef<HTMLDivElement>(null);
   /** 滚动内容的外层：它的高度变化（展开折叠块、图片加载）触发贴底跟随。 */
   const content = useRef<HTMLDivElement>(null);
@@ -212,6 +220,21 @@ export function MessageList({ snapshot }: { snapshot: Snapshot }) {
                 {snapshot.diff}
               </pre>
             </details>
+          )}
+
+          {echoes && echoes.length > 0 && (
+            <div className="mt-1">
+              {echoes.map((e) => (
+                <div key={e.localId} className="flex flex-col items-end my-2 opacity-85">
+                  <div className="max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[14px] text-ink whitespace-pre-wrap break-words border border-brand/25">
+                    {e.text}
+                  </div>
+                  <div className="mt-0.5 pr-1 text-[11px] text-faint">
+                    {e.placement === "steering" ? "已插话 · 当前步骤结束后生效…" : "发送中…"}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </div>
