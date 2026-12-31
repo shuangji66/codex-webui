@@ -628,6 +628,12 @@ HTTP 那个返回 `"Environment variable MY_MCP_TOKEN ... is not set"`），**�
 **和 ccweb 对照**：ccweb 的 MCP 页走 `/api/mcp`（自己读 claude 配置）；
 `bearer_token_env_var` **只存环境变量名不存密钥**，比 ccweb 的「掩码 + 保存还原」更干净。
 
+> 实现见 `backend/internal/gateway/mcp_api.go`（2026-12 落地）：配置走协议读写
+> （`config/read` 的 user 层 + `config/value/write`，名字加引号）、停用写 `enabled`、
+> 探测走 `mcpServerStatus/list{serverName}`（只认已保存名）、OAuth 用**临时端口** +
+> 回调转发（`mcp_oauth_callback_url` / `mcp_oauth_callback_port` 登录期间写、结束恢复）。
+> 实测细节与坑见 `AGENTS.md` 第 25 条。
+
 ### 8.2 Skills
 
 **目录**：`$CODEX_HOME/skills/`（实测有 `.system/` 下的 7 个内置：`create-statusline`、

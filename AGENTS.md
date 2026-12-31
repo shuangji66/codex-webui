@@ -223,6 +223,53 @@ frontend/
       `PythonSeries = "3.14"`；改版本要同步 `nodeSHA256` 摘要表（`runtimebin_test.go` 钉住）。
     回归测试：`runtimebin/runtimebin_test.go`、`runtimepath/runtimepath_test.go`、
     `gateway/runtimes_api_test.go`、`frontend/.../RuntimesSettings.test.tsx`。
+25. **MCP 服务器管理（`gateway/mcp_api.go` + `mcp_mask.go` + 前端 `McpPage.tsx`）**：
+    配置真源是 `$CODEX_HOME/config.toml` 的 `[mcp_servers.*]`，读写全走 app-server 协议
+    （`config/read` + `config/value/write`），**不解析 TOML**（与 `providers_api.go` 同一口径）。
+    路由：`GET/POST/DELETE /api/mcp`、`POST /api/mcp/{enabled,probe,auth,logout}`、
+    `GET /api/mcp/{status,auth/status}`、`GET /api/mcp/oauth/callback/*`（免鉴权）。
+    - **`mcpServerStatus/list` 会真的去连 server，且失败/挂起的会重试两次**：默认
+      `startup_timeout_sec=30` → 单个挂起 server 一次调用要 **60 秒**（实测）；设 4 秒则 8 秒。
+      `detail=toolsAndAuthOnly` 不省时间。所以：**列表页（`GET /api/mcp`）绝不调它**；
+      探测单独走 `POST /api/mcp/probe`（只传 `serverName`，超时 90 秒 `mcpProbeTimeout`）；
+      运行态走 `GET /api/mcp/status?threadId=`（**必须带已加载的 threadId**，不带时
+      `runtimeStatus` 恒为 `null`；带上了且 thread 已连上是 0.04–0.08 秒）。
+    - **编辑回填必须用 `config/read` 的 `layers[name.type=="user"].config.mcp_servers`**：
+      顶层 `config.mcp_servers` 是归一化后的有效值（多了 `environment_id` / `enabled` /
+      `tool_timeout_sec`），写回会污染 config.toml。项目层 `name.type=="project"` 的
+      `disabledReason` 非空 = 项目未信任、未加载（**项目级只展示，协议也拒写**：
+      `Only writes to the user config are allowed`）。
+    - **`keyPath` 里名字必须加引号**：`mcp_servers."a.b"`；`mcp_servers.a.b` 被当成嵌套，
+      codex 报 `invalid transport in mcp_servers.a`。`replace` 是整对象替换（本页写回时把
+      不认识的字段从旧对象里保留、把本页管理的字段清掉再写）；`value: null` 删键。
+    - **写完必须 `config/mcpServer/reload`**（否则已加载的 thread 仍用旧连接/看不到新
+      server），再 `Hub.BroadcastAll("mcp.changed", nil)` 让其他设备重拉。
+    - **停用 = 写 `mcp_servers."x".enabled = false`**（codex 原生字段，thread 侧
+      `runtimeStatus=disabled`、不启动、无通知）；不需要 ccweb 那套「摘到暂存文件」。
+    - **凭据掩码是双向约定**：`env` / `http_headers` / URL query 里的凭据在 `config/read`
+      是明文，列表与回包一律掩码成 `redacted`；保存时值仍等于 `redacted` 表示沿用旧真值
+      （旧记录里没有这个键就丢掉），空值表示删掉这一项。URL 只逐段替换命中的 query
+      值、其余字节不动（`rawQueryReplace`，别用 `url.Values` 读写会重排参数）；
+      `bearer_token_env_var` / `env_vars` / `env_http_headers` 只是变量名，不掩。
+    - **OAuth 用临时端口**：codex 没有 per-request 的 `redirectUri`（claude 有），只能用
+      全局键 `mcp_oauth_callback_url` + `mcp_oauth_callback_port`。`POST /api/mcp/auth`
+      现挑一个空闲端口写进去（运行期写入立刻生效，不用重启）、`mcpServer/oauth/login`
+      拿 `authorizationUrl` + `loginId`，回调路由把 `GET /api/mcp/oauth/callback/*` 原样
+      转发到 `127.0.0.1:<端口>`（codex 认它自己给的 `<url>/<hash>` 路径，别的路径回 400），
+      登录结束（收到 `mcpServer/oauthLogin/completed` 通知或超时）后把两个键恢复原样。
+      `port=0` 不合法（`invalid MCP OAuth callback port 0`）；同一时刻只允许一个授权
+      （`mcpOAuth.mu` 串行，并发会 `Address in use`）。
+    - **`mcpServer/oauthLogin/completed` 没有 threadId**，`manager.OnNotification` 按
+      threadId 分派会丢掉它 → `manager.SetGlobalNotification`（装配层 `main.go` 接
+      `srv.OnGlobalNotification`）把无 threadId 的通知转给网关；**处理必须在 goroutine
+      里做**（回调跑在 app-server 读循环 goroutine 上，同步发 RPC 会死锁）。
+    - **登出走 CLI**：没有登出的协议方法，`codex mcp logout <name>`；默认
+      `mcp_oauth_credentials_store="auto"` 在无 keyring 的服务器上报
+      `failed to delete OAuth tokens from keyring`，所以显式带
+      `-c mcp_oauth_credentials_store=file`（凭据在 `$CODEX_HOME/.credentials.json`）。
+    - **OAuth 授权后已加载的 thread 仍停在 `authenticationRequired`**（凭据是连接时读的），
+      收尾时调 `config/mcpServer/reload` 让它按新凭据重连。
+    - 回归测试：`gateway/mcp_api_test.go`、`frontend/src/lib/mcpForm.test.ts`。
 
 ## 4. 飞牛与双通道约定
 

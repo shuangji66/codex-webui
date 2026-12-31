@@ -26,6 +26,7 @@ import {
 } from "../lib/api";
 import { applyEvent, applySnapshot, type ThreadState } from "./threadState";
 import { useRuntimeRegistryStore } from "./useRuntimeRegistryStore";
+import { useMcpStore } from "./useMcpStore";
 import { wsUrl } from "../lib/runtime";
 import { setFnosAppName } from "../lib/fnos";
 import { pickUsableCwd } from "../lib/fsBrowse";
@@ -705,6 +706,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       // 这条是系统级广播（不带 threadId），走 hub.BroadcastAll。
       if (msg.kind === "runtimes.changed") {
         void useRuntimeRegistryStore.getState().load();
+        return;
+      }
+      // MCP 配置变了（另一台设备在「MCP 服务器」页增删改/启停）：重拉一次列表。
+      if (msg.kind === "mcp.changed") {
+        void useMcpStore.getState().load();
         return;
       }
       if (msg.kind === "snapshot") {
