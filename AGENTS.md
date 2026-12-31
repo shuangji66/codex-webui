@@ -130,6 +130,19 @@ frontend/
       **同时存在时 env_key 优先**（界面填的密钥会静默失效），所以写密钥时顺手清掉 `env_key`。
     - 「获取可用模型」是本应用的能力（`GET {base}/models`，OpenAI 兼容格式）：`/models` 404 时回落
       `/v1/models`；base 不带 `/v1` 时（DeepSeek 官方文档写 `https://api.deepseek.com`）两个都要试。
+17. **Codex 账号登录只走运行中的 app-server，不要跑 `codex login` 子进程**（0.180.0 实测）：
+    - 登录状态读 `account/read`（返回 `{account, userId, requiresOpenaiAuth}`）：
+      未登录 `account=null`；API Key `{type:"apiKey"}`；ChatGPT `{type:"chatgpt",email,planType,workspaceName}`。
+      解析 `codex login status` 的文本拿不到方案/邮箱，还得多起一个进程，已废弃。
+    - 登录 `account/login/start`：`{type:"apiKey",apiKey}` 立即生效；`{type:"chatgptDeviceCode"}` 返回
+      `verificationUrl` + `userCode`（服务器没有浏览器，设备码是唯一可行的网页登录路径）；
+      `{type:"chatgpt"}` 的浏览器登录在服务器上没法用。`account/login/cancel{loginId}` 取消，`account/logout` 退出。
+    - **`account/logout` 的 params 不能省**：缺了报 `Invalid request: missing field \`params\``（传 `{}` 即可）。
+    - **外部 `codex login` 登录后运行中的 app-server 不生效**：它把凭据缓存在内存，`account/read`
+      仍返回 `account:null`，必须重启 app-server 才读得到（所以界面登录必须走 app-server 协议）。
+    - `account/login/completed` 通知**没有 threadId**，`manager.OnNotification` 会丢弃它（只按 threadId 分派），
+      所以前端登录后靠轮询 `/api/codex/login-status` 感知完成，不要等通知。
+    - `account/rateLimits/read` 需要 ChatGPT 账号；API Key 登录时报 `codex account authentication required`。
 
 ## 4. 飞牛与双通道约定
 

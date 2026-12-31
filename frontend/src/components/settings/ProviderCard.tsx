@@ -4,41 +4,13 @@ import {
   parseCapacity,
   REASONING_EFFORTS,
 } from "../../lib/models";
-import type { ModelInfo, ProviderInfo, ProviderModel } from "../../transport/types";
+import type { ProviderInfo, ProviderModel } from "../../transport/types";
 import { Button } from "../common/Button";
 import { SETTINGS_INPUT, StatusPill } from "../common/Section";
 import { IconChevronDown, IconRefresh, IconSearch, IconTrash } from "../common/Icons";
 
-function CatalogModels({ models }: { models: ModelInfo[] }) {
-  if (!models.length) {
-    return <div className="py-4 text-[12px] text-muted">暂无模型（未登录或模型目录不可用）。</div>;
-  }
-  return (
-    <div className="grid gap-2 sm:grid-cols-2">
-      {models.map((m) => (
-        <div key={m.id} className="rounded-lg border border-line bg-panel/40 p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[12px] font-medium text-ink">{m.displayName || m.id}</span>
-            {m.isDefault && <StatusPill tone="brand">默认</StatusPill>}
-          </div>
-          <div className="mt-0.5 text-[10.5px] text-muted">{m.description}</div>
-          <div className="mt-1 space-y-0.5 text-[10px] text-faint">
-            <div>
-              推理档位：{m.supportedReasoningEfforts?.map((r) => r.reasoningEffort).join(" / ") || "默认"}
-            </div>
-            <div>
-              模型 id：<code className="mono">{m.id}</code>
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-
 // 提供商卡片（「模型」页的列表项）：字段表单 + 模型目录（获取可用模型 / 手动添加 /
-// 逐模型配置）。内置 OpenAI 卡片只读，只展示 codex 的模型目录。
+// 逐模型配置）。内置 OpenAI 卡片只读、不可展开（模型目录是 codex 内置的，不需要在界面上摆）。
 
 export interface ProviderDraft {
   providerId: string;
@@ -73,7 +45,6 @@ export const PROVIDER_PRESETS: Preset[] = [
 
 export function ProviderCard({
   draft,
-  models,
   saved,
   isBuiltin,
   isDefault,
@@ -87,7 +58,6 @@ export function ProviderCard({
   onOpenPicker,
 }: {
   draft: ProviderDraft;
-  models: ModelInfo[];
   saved?: ProviderInfo;
   isBuiltin: boolean;
   isDefault: boolean;
@@ -153,168 +123,164 @@ export function ProviderCard({
             <IconTrash size={14} />
           </button>
         )}
-        <button
-          type="button"
-          onClick={onToggle}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
-          aria-label={draft.expanded ? "收起提供商" : "展开提供商"}
-          aria-expanded={draft.expanded}
-        >
-          <IconChevronDown
-            size={14}
-            className={draft.expanded ? "rotate-180 transition-transform" : "transition-transform"}
-          />
-        </button>
+        {!isBuiltin && (
+          <button
+            type="button"
+            onClick={onToggle}
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            aria-label={draft.expanded ? "收起提供商" : "展开提供商"}
+            aria-expanded={draft.expanded}
+          >
+            <IconChevronDown
+              size={14}
+              className={draft.expanded ? "rotate-180 transition-transform" : "transition-transform"}
+            />
+          </button>
+        )}
       </div>
 
-      {draft.expanded && (
+      {!isBuiltin && draft.expanded && (
         <div className="space-y-2.5 px-3 py-3">
-          {isBuiltin ? (
-            <CatalogModels models={models} />
-          ) : (
-            <>
-              {draft.isNew && (
-                <label className="block">
-                  <span className="block text-[10.5px] text-faint">预置模板（可选）</span>
-                  <select
-                    value={draft.presetId}
-                    onChange={(e) => applyPreset(e.target.value)}
-                    aria-label="预置模板"
-                    className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full`}
-                  >
-                    <option value="">自定义（手动填写）</option>
-                    {PROVIDER_PRESETS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="mt-1 text-[10px] leading-relaxed text-faint">
-                    预置只填名称与 Base URL（codex 只支持 OpenAI Responses 协议）；模型用下方「获取可用模型」从端点拉。
-                  </p>
-                </label>
+          {draft.isNew && (
+            <label className="block">
+              <span className="block text-[10.5px] text-faint">预置模板（可选）</span>
+              <select
+                value={draft.presetId}
+                onChange={(e) => applyPreset(e.target.value)}
+                aria-label="预置模板"
+                className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full`}
+              >
+                <option value="">自定义（手动填写）</option>
+                {PROVIDER_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] leading-relaxed text-faint">
+                预置只填名称与 Base URL（codex 只支持 OpenAI Responses 协议）；模型用下方「获取可用模型」从端点拉。
+              </p>
+            </label>
+          )}
+
+          <label className="block">
+            <span className="block text-[10.5px] text-faint">名称</span>
+            <input
+              value={draft.name}
+              onChange={(e) => onPatch({ name: e.target.value })}
+              placeholder="例如 DeepSeek"
+              className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full`}
+            />
+          </label>
+
+          <label className="block">
+            <span className="block text-[10.5px] text-faint">Base URL</span>
+            <input
+              value={draft.baseUrl}
+              onChange={(e) => onPatch({ baseUrl: e.target.value })}
+              placeholder="https://api.example.com/v1"
+              className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full mono`}
+            />
+            <p className="mt-1 text-[10px] leading-relaxed text-faint">
+              OpenAI Responses 协议根地址；codex 会在它后面拼 /responses。
+            </p>
+          </label>
+
+          <label className="block">
+            <span className="block text-[10.5px] text-faint">API 密钥</span>
+            <div className="mt-0.5 flex gap-2">
+              <input
+                type="password"
+                value={draft.apiKey}
+                onChange={(e) => onPatch({ apiKey: e.target.value, clearKey: false })}
+                placeholder={draft.hasKey ? "已设置（留空不修改）" : "未设置（无鉴权网关可留空）"}
+                autoComplete="off"
+                className={`${SETTINGS_INPUT} h-8 min-w-0 flex-1 mono`}
+              />
+              {draft.hasKey && (
+                <button
+                  type="button"
+                  onClick={() => onPatch({ clearKey: !draft.clearKey, apiKey: "" })}
+                  className={`shrink-0 rounded-lg px-2 py-1 text-[10.5px] ring-1 ${
+                    draft.clearKey
+                      ? "bg-rose-50 text-danger ring-rose-300 dark:bg-rose-950/40"
+                      : "text-muted ring-line-strong"
+                  }`}
+                >
+                  {draft.clearKey ? "将清除" : "清除"}
+                </button>
               )}
+            </div>
+            <p className="mt-1 text-[10px] leading-relaxed text-faint">
+              密钥写进 config.toml 的 experimental_bearer_token（0600），不回显。
+            </p>
+          </label>
 
-              <label className="block">
-                <span className="block text-[10.5px] text-faint">名称</span>
-                <input
-                  value={draft.name}
-                  onChange={(e) => onPatch({ name: e.target.value })}
-                  placeholder="例如 DeepSeek"
-                  className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full`}
-                />
-              </label>
+          <div className="rounded-lg border border-line bg-panel/40 p-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[10.5px] font-medium text-muted">模型目录</span>
+              <button
+                type="button"
+                onClick={onOpenPicker}
+                disabled={!draft.baseUrl.trim()}
+                title={draft.baseUrl.trim() ? undefined : "先填 Base URL：没有地址就没有可以询问的端点。"}
+                className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-brand hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+              >
+                <IconSearch size={12} />
+                获取可用模型
+              </button>
+            </div>
 
-              <label className="block">
-                <span className="block text-[10.5px] text-faint">Base URL</span>
-                <input
-                  value={draft.baseUrl}
-                  onChange={(e) => onPatch({ baseUrl: e.target.value })}
-                  placeholder="https://api.example.com/v1"
-                  className={`${SETTINGS_INPUT} mt-0.5 h-8 w-full mono`}
-                />
-                <p className="mt-1 text-[10px] leading-relaxed text-faint">
-                  OpenAI Responses 协议根地址；codex 会在它后面拼 /responses。
+            <div className="mt-2 space-y-1.5">
+              {draft.models.length === 0 && (
+                <p className="px-1 py-1 text-[10.5px] text-faint">
+                  还没有模型。从上方获取，或在下面手动添加。
                 </p>
-              </label>
-
-              <label className="block">
-                <span className="block text-[10.5px] text-faint">API 密钥</span>
-                <div className="mt-0.5 flex gap-2">
-                  <input
-                    type="password"
-                    value={draft.apiKey}
-                    onChange={(e) => onPatch({ apiKey: e.target.value, clearKey: false })}
-                    placeholder={draft.hasKey ? "已设置（留空不修改）" : "未设置（无鉴权网关可留空）"}
-                    autoComplete="off"
-                    className={`${SETTINGS_INPUT} h-8 min-w-0 flex-1 mono`}
-                  />
-                  {draft.hasKey && (
-                    <button
-                      type="button"
-                      onClick={() => onPatch({ clearKey: !draft.clearKey, apiKey: "" })}
-                      className={`shrink-0 rounded-lg px-2 py-1 text-[10.5px] ring-1 ${
-                        draft.clearKey
-                          ? "bg-rose-50 text-danger ring-rose-300 dark:bg-rose-950/40"
-                          : "text-muted ring-line-strong"
-                      }`}
-                    >
-                      {draft.clearKey ? "将清除" : "清除"}
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1 text-[10px] leading-relaxed text-faint">
-                  密钥写进 config.toml 的 experimental_bearer_token（0600），不回显。
-                </p>
-              </label>
-
-              <div className="rounded-lg border border-line bg-panel/40 p-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10.5px] font-medium text-muted">模型目录</span>
-                  <button
-                    type="button"
-                    onClick={onOpenPicker}
-                    disabled={!draft.baseUrl.trim()}
-                    title={draft.baseUrl.trim() ? undefined : "先填 Base URL：没有地址就没有可以询问的端点。"}
-                    className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-brand hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-                  >
-                    <IconSearch size={12} />
-                    获取可用模型
-                  </button>
-                </div>
-
-                <div className="mt-2 space-y-1.5">
-                  {draft.models.length === 0 && (
-                    <p className="px-1 py-1 text-[10.5px] text-faint">
-                      还没有模型。从上方获取，或在下面手动添加。
-                    </p>
-                  )}
-                  {draft.models.map((m, i) => (
-                    <ModelRow
-                      key={m.id}
-                      model={m}
-                      onChange={(patch) =>
-                        onPatch({
-                          models: draft.models.map((x, j) => (j === i ? { ...x, ...patch } : x)),
-                        })
-                      }
-                      onRemove={() =>
-                        onPatch({ models: draft.models.filter((_, j) => j !== i) })
-                      }
-                    />
-                  ))}
-                </div>
-
-                <AddModelInput
-                  onAdd={(id) =>
+              )}
+              {draft.models.map((m, i) => (
+                <ModelRow
+                  key={m.id}
+                  model={m}
+                  onChange={(patch) =>
                     onPatch({
-                      models: [...draft.models, { id, supportsImage: false, reasoningEfforts: [] }],
+                      models: draft.models.map((x, j) => (j === i ? { ...x, ...patch } : x)),
                     })
                   }
+                  onRemove={() =>
+                    onPatch({ models: draft.models.filter((_, j) => j !== i) })
+                  }
                 />
-              </div>
+              ))}
+            </div>
 
-              {!draft.isNew && dirty && (
-                <div className="flex items-center justify-end gap-2">
-                  <Button size="sm" variant="ghost" onClick={() => onSaveModels(saved?.models ?? [])} disabled={busy}>
-                    重置模型
-                  </Button>
-                  <Button size="sm" variant="primary" onClick={onSave} disabled={busy}>
-                    保存
-                  </Button>
-                </div>
-              )}
-              {draft.isNew && (
-                <div className="flex items-center justify-end gap-2">
-                  <Button size="sm" variant="ghost" onClick={onRemove} disabled={busy}>
-                    取消
-                  </Button>
-                  <Button size="sm" variant="primary" onClick={onSave} disabled={busy}>
-                    保存
-                  </Button>
-                </div>
-              )}
-            </>
+            <AddModelInput
+              onAdd={(id) =>
+                onPatch({
+                  models: [...draft.models, { id, supportsImage: false, reasoningEfforts: [] }],
+                })
+              }
+            />
+          </div>
+
+          {!draft.isNew && dirty && (
+            <div className="flex items-center justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => onSaveModels(saved?.models ?? [])} disabled={busy}>
+                重置模型
+              </Button>
+              <Button size="sm" variant="primary" onClick={onSave} disabled={busy}>
+                保存
+              </Button>
+            </div>
+          )}
+          {draft.isNew && (
+            <div className="flex items-center justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={onRemove} disabled={busy}>
+                取消
+              </Button>
+              <Button size="sm" variant="primary" onClick={onSave} disabled={busy}>
+                保存
+              </Button>
+            </div>
           )}
         </div>
       )}

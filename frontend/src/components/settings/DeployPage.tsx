@@ -19,12 +19,15 @@ import {
 } from "../common/Icons";
 import { useAppStore } from "../../store/useAppStore";
 
-// 「设置 → 部署」页：codex CLI 二进制的版本管理与登录状态。
+// 「设置 → 部署」页：codex CLI 二进制的版本管理与运行状态。
 // 与 ccweb DeploySettings 同一套交互口径：
 //   - 只在「未安装」或「有新版可用」时顶部给提示块，已是最新时不重复摆状态卡；
 //   - 生效版本行用「使用中」徽章，不放灰掉的禁用按钮；
 //   - 行内按钮只有「切换」两个字，完整语义放 aria-label；
 //   - 不显示安装路径（部署细节）；切换只影响新启动的 app-server。
+//
+// 账号登录不在这里：「模型」页的 Codex 登录区（走运行中的 app-server，见
+// CodexAccountSection）。本页只看进程实际在跑哪个二进制版本。
 
 export interface CodexVersion {
   version: string;
@@ -90,10 +93,6 @@ export function DeployPage() {
   const [picked, setPicked] = useState("");
   const [checking, setChecking] = useState(false);
   const [restarting, setRestarting] = useState(false);
-  const [loginInfo, setLoginInfo] = useState<{ loggedIn: boolean; output: string } | null>(null);
-  const [apiKey, setApiKey] = useState("");
-  const [loginBusy, setLoginBusy] = useState(false);
-  const [loginMsg, setLoginMsg] = useState<string | null>(null);
   const loadConversations = useAppStore((s) => s.loadConversations);
 
   const loadStatus = useCallback(async () => {
@@ -116,12 +115,6 @@ export function DeployPage() {
     }, 1500);
     return () => clearInterval(t);
   }, [loadStatus]);
-
-  useEffect(() => {
-    void apiGet<{ loggedIn: boolean; output: string }>("/api/codex/login-status")
-      .then(setLoginInfo)
-      .catch(() => {});
-  }, [status?.job?.phase, status?.runningVersion]);
 
   const busy =
     !!status?.job &&
@@ -202,23 +195,6 @@ export function DeployPage() {
     }
   };
 
-  const loginWithKey = async () => {
-    setLoginBusy(true);
-    setLoginMsg(null);
-    try {
-      await apiPost("/api/codex/login-key", { apiKey });
-      setApiKey("");
-      setLoginMsg("登录成功");
-      await loadStatus();
-      const info = await apiGet<{ loggedIn: boolean; output: string }>("/api/codex/login-status");
-      setLoginInfo(info);
-    } catch (e) {
-      setLoginMsg((e as Error).message);
-    } finally {
-      setLoginBusy(false);
-    }
-  };
-
   const installed = status?.installed ?? [];
   const active = status?.active ?? "";
   const latest = status?.latest ?? "";
@@ -284,7 +260,7 @@ export function DeployPage() {
       )}
 
       {/* 当前运行状态 */}
-      <Section title="运行状态" desc="当前 codex 服务进程实际使用的二进制版本与账号登录状态。">
+      <Section title="运行状态" desc="当前 codex 服务进程实际使用的二进制版本。">
         <div className="rounded-xl border border-line bg-panel/50 px-3 py-2.5 text-[12px] space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="shrink-0 whitespace-nowrap text-muted">运行版本</span>
@@ -302,34 +278,6 @@ export function DeployPage() {
               <Button size="sm" variant="secondary" onClick={() => void restartServer()} disabled={restarting || switching}>
                 <IconRefresh size={12} />
                 {restarting ? "重启中…" : "重启服务"}
-              </Button>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="shrink-0 whitespace-nowrap text-muted">登录状态</span>
-            {loginInfo ? (
-              <>
-                <span className={`font-medium ${loginInfo.loggedIn ? "text-ok" : "text-warn"}`}>
-                  {loginInfo.loggedIn ? "已登录" : "未登录"}
-                </span>
-                {!loginInfo.loggedIn && (
-                  <span className="text-[11px] text-muted">可在下方输入 API Key 登录</span>
-                )}
-              </>
-            ) : (
-              <span className="text-[11px] text-faint">查询中…</span>
-            )}
-            <div className="ml-auto">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  void apiGet<{ loggedIn: boolean; output: string }>("/api/codex/login-status")
-                    .then(setLoginInfo)
-                    .catch(() => {})
-                }
-              >
-                刷新
               </Button>
             </div>
           </div>
@@ -490,37 +438,6 @@ export function DeployPage() {
                 </div>
               )}
               {job.error && <div className="text-[11px] text-danger break-all">{job.error}</div>}
-            </div>
-          )}
-        </div>
-      </Section>
-
-      {/* 登录 */}
-      <Section
-        title="Codex 登录"
-        desc="未登录时无法真正调用模型（401）。可用 API Key 登录，或在服务器上手动执行 codex login。"
-      >
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="OpenAI API Key（sk-...）"
-              className={`${SETTINGS_INPUT} flex-1 min-w-[200px] mono`}
-            />
-            <Button
-              variant="primary"
-              size="md"
-              disabled={loginBusy || !apiKey.trim()}
-              onClick={() => void loginWithKey()}
-            >
-              {loginBusy ? "登录中…" : "用 API Key 登录"}
-            </Button>
-          </div>
-          {loginMsg && (
-            <div className={`text-[11.5px] ${loginMsg === "登录成功" ? "text-ok" : "text-danger"}`}>
-              {loginMsg}
             </div>
           )}
         </div>

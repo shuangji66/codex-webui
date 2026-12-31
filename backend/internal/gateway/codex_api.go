@@ -1,14 +1,11 @@
 package gateway
 
 import (
-	"bytes"
-	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"codexwebui/backend/internal/codexbin"
 	"codexwebui/backend/internal/codexenv"
@@ -153,9 +150,18 @@ func (s *Server) handleCodexDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.codexStatus()})
 	case "login-status":
-		writeJSON(w, http.StatusOK, s.codexLoginStatus())
+		// 登录状态以运行中的 app-server 为准（account/read）：它同时给出账号类型
+		// （chatgpt / apiKey）与方案信息，比解析 `codex login status` 的文本可靠。
+		res, err := s.codexAccount()
+		if err != nil {
+			writeClientErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	case "login-key":
-		// 用 API key 登录：codex login --with-api-key（stdin 传 key，不落配置明文）。
+		// 用 API key 登录：走 app-server 的 account/login/start（type=apiKey）。
+		// 不直接跑 `codex login --with-api-key`：运行中的 app-server 不会重新读 auth.json，
+		// 必须重启才能生效（实测 0.180.0）。
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
 			return
@@ -167,19 +173,68 @@ func (s *Server) handleCodexDeploy(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "apiKey 不能为空"})
 			return
 		}
-		bin := s.currentCodexBin()
-		cmd := exec.Command(bin, "login", "--with-api-key")
-		cmd.Env = codexenv.ChildEnv(s.resolveCodexHome(), bin)
-		cmd.Stdin = strings.NewReader(strings.TrimSpace(body.APIKey) + "\n")
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		err := cmd.Run()
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": strings.TrimSpace(out.String()) + " (" + err.Error() + ")"})
+		if _, err := s.callClient("account/login/start", map[string]any{
+			"type": "apiKey", "apiKey": strings.TrimSpace(body.APIKey),
+		}); err != nil {
+			writeClientErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": strings.TrimSpace(out.String())})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "login-device":
+		// 设备码登录（ChatGPT 账号）：返回 verificationUrl + userCode，由前端展示；
+		// 完成后 app-server 会发 account/login/completed，前端轮询 login-status 刷新。
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+			return
+		}
+		raw, err := s.callClient("account/login/start", map[string]any{"type": "chatgptDeviceCode"})
+		if err != nil {
+			writeClientErr(w, err)
+			return
+		}
+		var out struct {
+			Type            string `json:"type"`
+			LoginID         string `json:"loginId"`
+			VerificationURL string `json:"verificationUrl"`
+			UserCode        string `json:"userCode"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil || out.Type != "chatgptDeviceCode" {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "app-server 没有返回设备码登录信息"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"loginId": out.LoginID, "verificationUrl": out.VerificationURL, "userCode": out.UserCode,
+		})
+	case "login-cancel":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+			return
+		}
+		var body struct {
+			LoginID string `json:"loginId"`
+		}
+		if err := readJSON(r, &body); err != nil || strings.TrimSpace(body.LoginID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "loginId 不能为空"})
+			return
+		}
+		if _, err := s.callClient("account/login/cancel", map[string]any{
+			"loginId": strings.TrimSpace(body.LoginID),
+		}); err != nil {
+			writeClientErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "logout":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+			return
+		}
+		// 注意 params 不能省（0.180.0 缺 params 报 `missing field params`）。
+		if _, err := s.callClient("account/logout", map[string]any{}); err != nil {
+			writeClientErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未知操作: " + action})
 	}
@@ -244,39 +299,49 @@ func (s *Server) codexStatus() codexbin.Status {
 	return st
 }
 
-func (s *Server) codexLoginStatus() map[string]any {
-	bin := s.currentCodexBin()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "login", "status")
-	cmd.Env = codexenv.ChildEnv(s.resolveCodexHome(), bin)
-	out, err := cmd.CombinedOutput()
-	// codex 的 stderr 常先打 WARNING（如 PATH aliases），再输出真正的状态（Logged in using ChatGPT / Not logged in）。
-	// 1) 去掉 WARNING 前缀行（有有效状态行时），2) 必须判断 not logged in，不能只 Contains("logged in")。
-	clean := cleanCodexOutput(string(out))
-	lower := strings.ToLower(clean)
-	loggedIn := err == nil && !strings.Contains(lower, "not logged in") && strings.Contains(lower, "logged in")
-	return map[string]any{
-		"loggedIn": loggedIn,
-		"output":   clean,
+// codexAccount 读运行中 app-server 的 account/read，整理成前端展示用的登录信息。
+//
+// 协议事实（0.180.0 实测）：
+//   - 未登录：{"account":null,"requiresOpenaiAuth":true}；
+//   - API Key：{"account":{"type":"apiKey"}}；
+//   - ChatGPT：{"account":{"type":"chatgpt","email":...,"planType":...,"workspaceName":...}}。
+//
+// 不解析 `codex login status` 的文本：那要起一个子进程，且拿不到方案/邮箱。
+func (s *Server) codexAccount() (map[string]any, error) {
+	raw, err := s.callClient("account/read", map[string]any{})
+	if err != nil {
+		return nil, err
 	}
-}
-
-func cleanCodexOutput(raw string) string {
-	lines := strings.Split(raw, "\n")
-	var keep []string
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if t == "" || strings.HasPrefix(t, "WARNING: proceeding, even though we could not create PATH aliases") {
-			continue
-		}
-		keep = append(keep, t)
+	var resp struct {
+		Account *struct {
+			Type          string  `json:"type"`
+			Email         *string `json:"email"`
+			PlanType      *string `json:"planType"`
+			WorkspaceName *string `json:"workspaceName"`
+		} `json:"account"`
+		RequiresOpenaiAuth bool `json:"requiresOpenaiAuth"`
 	}
-	out := strings.Join(keep, "\n")
-	if strings.TrimSpace(out) == "" {
-		return strings.TrimSpace(raw)
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, errors.New("解析 account/read 响应失败: " + err.Error())
 	}
-	return out
+	out := map[string]any{
+		"loggedIn":           resp.Account != nil,
+		"requiresOpenaiAuth": resp.RequiresOpenaiAuth,
+	}
+	if resp.Account == nil {
+		return out, nil
+	}
+	out["accountType"] = resp.Account.Type
+	if resp.Account.Email != nil {
+		out["email"] = *resp.Account.Email
+	}
+	if resp.Account.PlanType != nil {
+		out["planType"] = *resp.Account.PlanType
+	}
+	if resp.Account.WorkspaceName != nil {
+		out["workspaceName"] = *resp.Account.WorkspaceName
+	}
+	return out, nil
 }
 
 func (s *Server) resolveCodexHome() string {

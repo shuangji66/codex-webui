@@ -5,10 +5,11 @@ import { normalizeModel, OPENAI_PROVIDER_ID } from "../../lib/models";
 import type { FetchedModel, ProviderInfo, ProviderModel } from "../../transport/types";
 import { SettingsPage } from "../common/Section";
 import { IconPlus } from "../common/Icons";
+import { CodexAccountSection } from "./CodexAccountSection";
 import { ModelPickerDialog } from "./ModelPickerDialog";
 import { ProviderCard, type ProviderDraft } from "./ProviderCard";
 
-// 「模型」页：提供商（config.toml 的 [model_providers.*]）与模型合在一页。
+// 「模型」页：Codex 登录 + 提供商（config.toml 的 [model_providers.*]）与模型。
 //
 // 交互形态对齐 ccweb 的模型页：每个提供商一张可折叠卡片（头部名字 + 模型数 + 删除），
 // 展开后是字段表单 + 「模型目录」（获取可用模型 / 手动添加 / 逐模型配置）。
@@ -17,10 +18,10 @@ import { ProviderCard, type ProviderDraft } from "./ProviderCard";
 // 与 ccweb 的差别（按 codex 的实际情况）：
 //   - 模型元数据写到 codex 的 model_catalog_json（本应用后端生成合并目录）；
 //   - 没有「协议」「认证方式」选项：codex 只认 OpenAI Responses + Bearer 密钥；
-//   - 内置 OpenAI 卡片只读（模型来自 codex 内置目录）。
+//   - 内置 OpenAI 卡片只读且不可展开：模型目录是 codex 内置的，不在界面上摆（登录后
+//     输入框的模型下拉直接可用）。
 
 export function ModelsPage() {
-  const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const loadProviders = useAppStore((s) => s.loadProviders);
   const loadModels = useAppStore((s) => s.loadModels);
@@ -32,8 +33,7 @@ export function ModelsPage() {
 
   useEffect(() => {
     void loadProviders();
-    void loadModels();
-  }, [loadProviders, loadModels]);
+  }, [loadProviders]);
 
   const list = providers?.data ?? [];
   const defaultId = providers?.defaultProviderId || OPENAI_PROVIDER_ID;
@@ -144,9 +144,11 @@ export function ModelsPage() {
   return (
     <SettingsPage
       title="模型"
-      desc="提供商是模型来源（端点 + 密钥），模型挂在提供商下面；模型配置会写进 codex 的模型目录（上下文窗口、图片输入、推理档位）。"
+      desc="登录 codex 账号后即可用内置模型；提供商是模型来源（端点 + 密钥），模型挂在提供商下面，模型配置会写进 codex 的模型目录（上下文窗口、图片输入、推理档位）。"
       status={busy ? <span className="text-[11px] text-muted">处理中…</span> : undefined}
     >
+      <CodexAccountSection onLogin={() => void loadModels()} />
+
       {err && (
         <div className="break-all rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[11.5px] text-danger">
           {err}
@@ -162,7 +164,6 @@ export function ModelsPage() {
             <ProviderCard
               key={d.isNew ? `new-${idx}` : d.providerId}
               draft={d}
-              models={models}
               saved={saved}
               isBuiltin={isBuiltin}
               isDefault={isDefault}
