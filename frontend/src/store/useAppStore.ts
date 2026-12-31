@@ -36,7 +36,7 @@ import { cleanPath, workspaceFor } from "../lib/workspaces";
 import { adoptDraftRightTabsScope, dropRightTabsScope } from "../lib/rightTabs";
 import { DEFAULT_PRESET_KEY, presetByKey, resolveKnobs } from "../lib/permissionPresets";
 
-export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
+export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "usage" | "settings" | "dirs";
 
 export interface AppState {
   info: InfoResp | null;

@@ -275,23 +275,62 @@ func mustWrapThread(raw json.RawMessage) json.RawMessage {
 // LoadHistory 拉取该 thread 的历史 turns 并填进运行时状态。
 //
 // 为什么用 sortDirection:"asc"：codex 默认 desc（最新在前），前端渲染需要正序。
+//
+// **必须翻页拉完**（`nextCursor`）：底栏的「N 轮」是 `turns.length`，只拉第一页
+// （200 轮）的话超过 200 轮的会话永远显示 200（与 ccweb 踩过的「8 轮」同一条坑）。
+// 每页仍用 `itemsView:"full"`（前端要渲染 item 内容），页数设一个上限防异常循环。
 func (m *Manager) LoadHistory(threadID string) error {
-	const limit = 200
-	res, err := m.call("thread/turns/list", map[string]any{
-		"threadId": threadID, "limit": limit, "itemsView": "full", "sortDirection": "asc",
-	})
+	all, err := fetchAllTurns(m.call, threadID)
 	if err != nil {
 		return err
 	}
-	var out struct {
-		Data []json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(res, &out); err != nil {
-		return fmt.Errorf("manager: 解析 thread/turns/list 响应失败: %w", err)
-	}
 	th := m.ensureThread(threadID)
-	th.SeedTurns(out.Data)
+	th.SeedTurns(all)
 	return nil
+}
+
+// fetchAllTurns 按 nextCursor 翻页拉完 thread/turns/list（asc 正序）。
+//
+// 抽成独立函数便于单测（manager 的 call 依赖真实 *appserver.Client，没法替身）。
+// call 是「发一个 RPC」的最小依赖。
+func fetchAllTurns(call func(method string, params any) (json.RawMessage, error), threadID string) ([]json.RawMessage, error) {
+	const (
+		limit    = 200
+		maxPages = 20 // 最多 4000 轮；再多也不该在一次打开里全拉
+	)
+	var all []json.RawMessage
+	cursor := ""
+	for page := 0; page < maxPages; page++ {
+		params := map[string]any{
+			"threadId": threadID, "limit": limit, "itemsView": "full", "sortDirection": "asc",
+		}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		res, err := call("thread/turns/list", params)
+		if err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			break // 已拿到的先填进去，不因后续页失败丢整份历史
+		}
+		var out struct {
+			Data       []json.RawMessage `json:"data"`
+			NextCursor *string           `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			if page == 0 {
+				return nil, fmt.Errorf("manager: 解析 thread/turns/list 响应失败: %w", err)
+			}
+			break
+		}
+		all = append(all, out.Data...)
+		if out.NextCursor == nil || *out.NextCursor == "" || *out.NextCursor == cursor {
+			break
+		}
+		cursor = *out.NextCursor
+	}
+	return all, nil
 }
 
 // nonEmptyAny 判断一个 any 参数是否非空：空字符串也算未设置。

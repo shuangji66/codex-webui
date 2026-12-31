@@ -209,7 +209,12 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
     case "thread/tokenUsage/updated": {
       if (!state.snapshot) return state;
       const snap = structuredClone(state.snapshot);
-      snap.tokenUsage = data as Snapshot["tokenUsage"];
+      // 后端推的是归一后的 `TokenUsage` 投影（`thread/tokenusage.go`）；兼容老形状
+      // （`{threadId, turnId, tokenUsage:{total,last,modelContextWindow}}`）时剥一层。
+      const raw = data as unknown as Record<string, unknown>;
+      const nested = raw && typeof raw === "object" ? (raw.tokenUsage as Record<string, unknown> | undefined) : undefined;
+      const usage = nested && typeof nested === "object" ? ({ ...nested, threadId: raw.threadId, turnId: raw.turnId } as unknown as Snapshot["tokenUsage"]) : (data as Snapshot["tokenUsage"]);
+      snap.tokenUsage = usage;
       return { snapshot: snap, pending: state.pending };
     }
 

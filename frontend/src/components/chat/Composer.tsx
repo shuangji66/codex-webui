@@ -12,6 +12,8 @@ import {
 } from "../../lib/permissionPresets";
 import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import { Menu, type MenuItem } from "../common/Menu";
+import { UsageStats } from "./UsageStats";
+import { isProcessItem } from "../../lib/process";
 import { ModelMenu } from "./ModelMenu";
 import { PermissionMenu } from "./PermissionMenu";
 import {
@@ -121,7 +123,20 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const shownEffort = normalizeEffort(efforts, curEffort);
 
   const turns = snapshot?.turns ?? [];
-  const tokenTotal = snapshot?.tokenUsage?.tokenUsage?.total?.totalTokens;
+  const tokenUsage = snapshot?.tokenUsage;
+  // 轮数 / 工具数 / 事件数：只数已加载的 turns（与 ccweb 同口径——这两个数是
+  // 「这一页里有什么」的性质，不是会话统量；轮数在 codex 侧是 turns.length）。
+  const stats = useMemo(() => {
+    let tools = 0;
+    let events = 0;
+    for (const t of turns) {
+      for (const it of t.items) {
+        events += 1;
+        if (isProcessItem(it)) tools += 1;
+      }
+    }
+    return { turns: turns.length, tools, events };
+  }, [turns]);
   const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
   const isRunning = activeTurn != null || (snapshot?.status === "active" && turns.length > 0);
 
@@ -497,14 +512,18 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
         {card}
 
-        {/* 触屏无物理键盘，Enter 提示没有意义；token 统计仍照常显示 */}
-        {(!touch || tokenTotal) && (
-          <div className="mt-1.5 flex justify-end px-1 text-[10.5px] text-faint">
-            <span className="mono shrink-0">
-              {tokenTotal ? `tokens ${tokenTotal.toLocaleString()}` : "Enter 发送 · Shift+Enter 换行"}
+        {/* 触屏无物理键盘，Enter 提示没有意义；用量块仍照常显示。
+            左半边是操作提示（手机上整格不渲染），右边是轮数 / 累计 / 占用圆环
+            （对齐 ccweb 的 footer：整块一个按钮，点开看明细）。 */}
+        <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10.5px] text-faint">
+          {/* 触屏没有物理键盘，Enter 提示不显示（与 ccweb 同口径）。 */}
+          {!touch && (
+            <span className="hidden min-w-0 flex-1 truncate sm:inline">
+              {isRunning ? "正在生成…" : "Enter 发送 · Shift+Enter 换行"}
             </span>
-          </div>
-        )}
+          )}
+          <UsageStats usage={tokenUsage} turns={stats.turns} tools={stats.tools} events={stats.events} />
+        </div>
       </div>
 
       {/* 浮层：添加菜单（贴输入卡上方、与它等宽，对齐 ccweb / DSH） / 工作区菜单 */}

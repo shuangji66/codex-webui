@@ -102,6 +102,8 @@ function viewTitle(view: string): string {
       return "技能中心";
     case "hooks":
       return "Hooks";
+    case "usage":
+      return "用量";
     default:
       return "Codex";
   }
