@@ -697,12 +697,27 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("provider"); v != "" {
 		params["modelProvider"] = v
 	}
-	c := s.deps.Manager.Client()
-	if c == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "app-server 未启动"})
-		return
+	// 未指定 provider 时列的是 OpenAI 内置目录：OpenAI 账号未登录不返回这些模型，
+	// 前端模型选择器自然只剩自定义提供商的模型。
+	if _, custom := params["modelProvider"]; !custom {
+		accRaw, err := s.callClient("account/read", map[string]any{})
+		if err != nil {
+			writeClientErr(w, err)
+			return
+		}
+		var acc struct {
+			Account *json.RawMessage `json:"account"`
+		}
+		if err := json.Unmarshal(accRaw, &acc); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "解析 account/read 响应失败: " + err.Error()})
+			return
+		}
+		if acc.Account == nil || string(*acc.Account) == "null" {
+			writeJSON(w, http.StatusOK, map[string]any{"data": []any{}})
+			return
+		}
 	}
-	res, err := c.Call("model/list", params, 30*time.Second)
+	res, err := s.callClientTimeout("model/list", params, 30*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
