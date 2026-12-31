@@ -9,13 +9,13 @@
 // 与 ccweb 的差异：
 //   - 名字用 `codexwebui-` 前缀（避免和用户自己加的服务撞名）；
 //   - 没有 alwaysLoad（codex 无此概念）；
-//   - 浏览器**无条件注册**（运行时没装也能注册，工具会提示去设置里安装）；
-//     Office **装好才注册**（引擎 260MB，没装时连不上、每次会话都要握手超时）。
+//   - 两条都**无条件注册**（运行时没装也注册，工具会提示去设置里安装）——与 ccweb
+//     的 EnsureBrowserMCP 一致；Office 也照此办理，装不装由用户在运行时页决定。
 //
-// 配置由 EnsureBuiltinMCP 在每次启动（以及运行时安装 / 删除之后）幂等写回：
-// 所以「删除」是一件自相矛盾的事——接口上删掉之后模型立刻看不到那些工具，
-// 下次启动又被原样写回来。界面不给删除按钮（`builtin` 标记），DELETE / POST
-// 也拒绝改它；想临时关掉用「停用」（写 `enabled = false`，Ensure 不会动它）。
+// 配置由 EnsureBuiltinMCP 在每次启动时幂等写回：所以「删除」是一件自相矛盾的事
+// ——接口上删掉之后模型立刻看不到那些工具，下次启动又被原样写回来。界面不给删除
+// 按钮（`builtin` 标记），DELETE / POST 也拒绝改它；想临时关掉用「停用」
+// （写 `enabled = false`，Ensure 不会动它）。
 package gateway
 
 import (
@@ -73,10 +73,7 @@ func selfExecutable() string {
 
 // EnsureBuiltinMCP 把两条内置服务同步进 codex 的 config.toml（幂等）。
 //
-//   - 浏览器：无条件注册（运行时没装也能注册，工具会提示去设置里安装）；
-//   - Office：**装好才注册**——引擎（260MB）与 Python 库都在磁盘上才写配置；
-//     都没装时把残留的配置摘掉（否则每次会话启动都要连一个不存在的服务、
-//     握手超时）。
+// 两条都**无条件注册**（运行时没装也写配置，工具自己会提示去「设置 → 运行时」装）。
 //
 // 配置没变时**不写**（避免每次启动都触发一次 reload + 广播）；只改 command /
 // args / env 这三项，**不动 enabled**（用户停用的状态要保持）。
@@ -85,48 +82,19 @@ func (s *Server) EnsureBuiltinMCP() error {
 	if exe == "" {
 		return errors.New("无法确定本应用可执行文件路径")
 	}
-	if err := s.ensureOneBuiltinMCP(BrowserMCPServer, "mcp-browser", exe, true); err != nil {
+	if err := s.ensureOneBuiltinMCP(BrowserMCPServer, "mcp-browser", exe); err != nil {
 		return err
 	}
-	officeReady := s.officeMCPReady()
-	return s.ensureOneBuiltinMCP(OfficeMCPServer, "mcp-office", exe, officeReady)
-}
-
-// officeMCPReady 报告 Office 服务该不该注册。
-//
-// 判定看「有没有东西可用」而不是「引擎在不在」：只装了 Python 库时 office_env
-// 仍然有价值（它能告诉模型去装引擎，也能告诉它生成能不能做）。什么都没装时
-// 才摘掉配置：那时的握手只会换来一句「全都没有」。
-func (s *Server) officeMCPReady() bool {
-	installed := s.deps.Office != nil && s.deps.Office.Installed()
-	venv := s.deps.Runtimes != nil && s.deps.Runtimes.VenvInstalled()
-	return installed || venv
+	return s.ensureOneBuiltinMCP(OfficeMCPServer, "mcp-office", exe)
 }
 
 // ensureOneBuiltinMCP 同步一条内置服务的配置。
-//
-// want 为 false 时把残留配置摘掉（只删它自己的键，不碰别的）。
-func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string, want bool) error {
+func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string) error {
 	_, userLayer, _, _, _, err := s.readMCPConfig("")
 	if err != nil {
 		return err
 	}
 	raw, exists := userLayer.MCPServers[name]
-	if !want {
-		if !exists {
-			return nil
-		}
-		if _, err := s.callClient("config/value/write", map[string]any{
-			"keyPath":       mcpServerKeyPath(name),
-			"mergeStrategy": "replace",
-			"value":         nil,
-		}); err != nil {
-			return err
-		}
-		s.reloadMCPServers()
-		s.broadcastMCPChanged()
-		return nil
-	}
 
 	// 现有的（如果有）：用来判断「配置是否已一致」以及保留 enabled 等字段。
 	cur := map[string]any{}

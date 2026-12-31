@@ -105,12 +105,15 @@ function draftOf(s: McpServer): Draft {
 const inputClass =
   "w-full rounded-[10px] border border-line-strong bg-canvas px-2.5 py-1.5 text-[12px] text-ink outline-none placeholder:text-faint focus:border-brand/60";
 
+/** 内置服务的简单说明（卡片上不摊命令路径）。 */
+const BUILTIN_DESC: Record<string, string> = {
+  "codexwebui-browser": "内置浏览器：让模型用真实浏览器打开网页、点击、截图",
+  "codexwebui-office": "内置 Office：生成、渲染、转换与重算 Office 文档",
+};
+
 const AUTH_LABEL: Record<string, string> = {
   oAuth: "已授权",
-  bearerToken: "Bearer 令牌",
   notLoggedIn: "需要授权",
-  unsupported: "无需授权",
-  unknown: "",
 };
 
 export function McpPage() {
@@ -168,7 +171,6 @@ export function McpPage() {
 
   const servers = data?.servers ?? [];
   const projectServers = data?.project ?? [];
-  const oauthCfg = data?.oauth;
 
   const submit = async () => {
     if (!draft) return;
@@ -296,11 +298,12 @@ export function McpPage() {
         <div key={srv.name} className="rounded-xl border border-line bg-canvas p-3">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[12.5px] font-medium text-ink">{srv.name}</span>
-            <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
-              {srv.type}
-            </span>
-            {srv.builtin && (
+            {srv.builtin ? (
               <span className="rounded-full bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">内置</span>
+            ) : (
+              <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
+                {srv.type}
+              </span>
             )}
             {!srv.enabled && (
               <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-warn dark:bg-amber-950/30">
@@ -384,8 +387,8 @@ export function McpPage() {
           </div>
 
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
-              {summarize(srv)}
+            <span className="min-w-0 flex-1 truncate text-[11px] text-muted">
+              {srv.builtin ? BUILTIN_DESC[srv.name] ?? "" : summarize(srv)}
             </span>
             {!readonly && (
               <Switch
@@ -410,15 +413,7 @@ export function McpPage() {
               )}
               <span className="min-w-0 break-words">
                 {res.ok
-                  ? `连接正常${res.server_name ? ` · ${res.server_name}` : ""}${
-                      res.server_version ? ` ${res.server_version}` : ""
-                    } · ${res.latency_ms}ms${
-                      res.tools && res.tools.length > 0
-                        ? ` · ${res.tools.length} 个工具：${res.tools.slice(0, 8).join(", ")}${
-                            res.tools.length > 8 ? "…" : ""
-                          }`
-                        : ""
-                    }`
+                  ? `连接正常${res.tools && res.tools.length > 0 ? ` · ${res.tools.length} 个工具` : ""}`
                   : res.error || res.tools_error || "探测失败"}
               </span>
             </div>
@@ -427,11 +422,6 @@ export function McpPage() {
           {srv.enabled === false && (
             <div className="mt-1 text-[10.5px] text-faint">
               停用期间 codex 不连接它（config 里 enabled = false），启用后原样写回。
-            </div>
-          )}
-          {srv.builtin && (
-            <div className="mt-1 text-[10.5px] text-faint">
-              内置服务由本应用自动维护（浏览器 / Office 运行时），不能编辑或删除；需要临时关掉请用「停用」。
             </div>
           )}
           {rt?.toolsError && (
@@ -444,7 +434,7 @@ export function McpPage() {
   return (
     <SettingsPage
       title="MCP 服务器"
-      desc="codex 的 [mcp_servers] 配置（config.toml）。改完新会话立即生效，已打开的会话会重新连接。"
+      desc="codex 的 MCP 服务器。改完新会话立即生效。"
       status={
         <Button
           size="sm"
@@ -462,16 +452,6 @@ export function McpPage() {
           {error}
         </div>
       )}
-
-      <div className="text-[11px] leading-relaxed text-muted">
-        {data?.configPath ? (
-          <span className="font-mono text-faint">{data.configPath}</span>
-        ) : (
-          "配置写在 codex 的 config.toml 里。"
-        )}
-        {" · "}
-        探测会真实连接一次 server（挂起的 server 最长约 60 秒）。
-      </div>
 
       <section>
         <div className="mb-1.5 flex items-center gap-2">
@@ -509,32 +489,18 @@ export function McpPage() {
             </select>
           )}
         </div>
-        {data?.projectPath && (
-          <div className="mb-1 truncate font-mono text-[10.5px] text-faint" title={data.projectPath}>
-            {data.projectPath}
-          </div>
-        )}
         {data?.projectDisabledReason && (
-          <div className="mb-1.5 break-words rounded-lg bg-amber-50 px-2 py-1.5 text-[10.5px] text-warn dark:bg-amber-950/20">
-            {data.projectDisabledReason}
+          <div className="mb-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[10.5px] text-warn dark:bg-amber-950/20">
+            该项目尚未信任，项目级配置未加载。
           </div>
         )}
         <div className="space-y-2">
           {rows(projectServers, true)}
           {projectServers.length === 0 && (
-            <p className="text-[11.5px] text-faint">
-              这个工作区没有项目级 MCP 配置（&lt;工作区&gt;/.codex/config.toml）。项目级由 codex 自己管理，本页只展示。
-            </p>
+            <p className="text-[11.5px] text-faint">这个工作区没有项目级 MCP 配置。</p>
           )}
         </div>
       </section>
-
-      {oauthCfg?.callbackUrl && (
-        <div className="text-[10.5px] leading-relaxed text-faint">
-          远程 MCP 的 OAuth 回调地址：<span className="font-mono">{oauthCfg.callbackUrl}</span>
-          {oauthCfg.callbackPort ? `（端口 ${oauthCfg.callbackPort}）` : ""}
-        </div>
-      )}
 
       {draft && (
         <div

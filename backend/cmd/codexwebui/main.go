@@ -316,16 +316,11 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	mgr.SetGlobalNotification(srv.OnGlobalNotification)
 
 	// 内置 MCP 服务（codexwebui-browser / codexwebui-office）：幂等写进 codex 的
-	// config.toml。失败只记日志——注册不上不影响面板自己用，最多是模型看不到那几个工具。
+	// config.toml（两条都无条件注册，运行时装没装都写）。失败只记日志——注册不上
+	// 不影响面板自己用，最多是模型看不到那几个工具。
 	if err := srv.EnsureBuiltinMCP(); err != nil {
 		log.Printf("同步内置 MCP 服务失败: %v", err)
 	}
-	// Office 安装是后台任务：装完才注册那条服务（没装时连不上、每次会话握手超时）。
-	officeMgr.SetReadyHook(func() {
-		if err := srv.EnsureBuiltinMCP(); err != nil {
-			log.Printf("内置 Office 安装完成，但同步 MCP 配置失败: %v", err)
-		}
-	})
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSig()
