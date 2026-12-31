@@ -137,3 +137,9 @@ frontend/
 - React 19 + TypeScript **7.1**（`tsc` 为原生 Go 编译器，要求补 `src/vite-env.d.ts` 的 `/// <reference types="vite/client" />`，否则 CSS 副作用导入报 TS2882）。
 - Vite 8 + Tailwind v4 + zustand 5.1 + `@trimjs/web-app` ^0.7.0。
 - 测试：`npx vitest run --environment node` + `npm run type-check`（`tsc --noEmit`）。
+
+## 6. Git 约定
+
+- **没有明确指示，禁止开分支**（也禁止新建 worktree / 切换分支）：直接在当前分支 `main` 上提交。
+- 只有用户明确说了「开分支 / 建 PR / 用 worktree」才另建分支；用户没提就按上面的默认做。
+- 提交前先 `git status` 确认只暂存本次改动的文件（`bin/`、`frontend/dist/`、`embed/` 产物已被 `.gitignore` 忽略，不要强行 add）。
