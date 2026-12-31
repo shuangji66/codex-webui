@@ -56,7 +56,11 @@ export function ModelMenu({
       const hit = g.models.find((m) => m.id === curModel);
       if (hit) return hit.label;
     }
-    return curModel || "默认模型";
+    if (curModel) return curModel;
+    // 还没选过模型（对齐 dsh 的「请选择模型」/ ccweb 的「未添加模型」）：
+    // 没有可用模型时说清原因，有可选模型时提示用户去选。
+    const total = groups.reduce((n, g) => n + g.models.length, 0);
+    return total === 0 ? "未添加模型" : "请选择模型";
   }, [groups, curModel]);
 
   const filtered = useMemo(() => {

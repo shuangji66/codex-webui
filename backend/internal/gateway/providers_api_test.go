@@ -308,14 +308,10 @@ func TestProviderDeleteBuiltinRejected(t *testing.T) {
 	}
 }
 
-func TestProviderSetDefaultAndModels(t *testing.T) {
+func TestProviderModelsSaveAndClear(t *testing.T) {
 	s, fake := newProviderTestServer(t)
 	fake.props["gw"] = map[string]any{"name": "GW", "base_url": "https://x/v1"}
-	rec := doReq(t, s, http.MethodPost, "/api/providers/default", `{"providerId":"gw"}`)
-	if rec.Code != http.StatusOK || fake.def != "gw" {
-		t.Fatalf("设默认失败: %d %s def=%q", rec.Code, rec.Body.String(), fake.def)
-	}
-	rec = doReq(t, s, http.MethodPost, "/api/providers/models", `{"providerId":"gw","models":["m1"," m2 ","m1"]}`)
+	rec := doReq(t, s, http.MethodPost, "/api/providers/models", `{"providerId":"gw","models":["m1"," m2 ","m1"]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("存模型失败: %d %s", rec.Code, rec.Body.String())
 	}
@@ -329,6 +325,20 @@ func TestProviderSetDefaultAndModels(t *testing.T) {
 	}
 	if _, ok := s.deps.Settings.Get().ProviderModels["gw"]; ok {
 		t.Fatal("空列表应删键")
+	}
+}
+
+// 「设为默认提供商」这个动作已去掉：新对话用哪一档只有 settings.selected 一份，
+// 不再有第二套「默认提供商」概念（对齐 ccweb / dsh）。
+func TestProviderSetDefaultEndpointGone(t *testing.T) {
+	s, fake := newProviderTestServer(t)
+	fake.props["gw"] = map[string]any{"name": "GW", "base_url": "https://x/v1"}
+	rec := doReq(t, s, http.MethodPost, "/api/providers/default", `{"providerId":"gw"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("设默认提供商接口应已移除: %d %s", rec.Code, rec.Body.String())
+	}
+	if fake.def != "openai" {
+		t.Fatalf("不该改 codex 的 model_provider: %q", fake.def)
 	}
 }
 

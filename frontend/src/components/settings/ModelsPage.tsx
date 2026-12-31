@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, apiPost } from "../../lib/api";
 import { useAppStore } from "../../store/useAppStore";
-import { normalizeModel, OPENAI_PROVIDER_ID } from "../../lib/models";
+import { normalizeModel } from "../../lib/models";
 import type { FetchedModel, ProviderInfo, ProviderModel } from "../../transport/types";
 import { SettingsPage } from "../common/Section";
 import { IconPlus } from "../common/Icons";
@@ -46,7 +46,6 @@ export function ModelsPage() {
   }, [loggedIn, loadModels]);
 
   const list = providers?.data ?? [];
-  const defaultId = providers?.defaultProviderId || OPENAI_PROVIDER_ID;
 
   // 服务端列表变化时重建草稿（保留正在编辑的新建卡片）。
   useEffect(() => {
@@ -145,12 +144,6 @@ export function ModelsPage() {
       await refresh();
     });
 
-  const setDefault = (p: ProviderInfo) =>
-    run(async () => {
-      await apiPost("/api/providers/default", { providerId: p.id });
-      await refresh();
-    });
-
   return (
     <SettingsPage
       title="模型"
@@ -167,7 +160,6 @@ export function ModelsPage() {
         {drafts.map((d, idx) => {
           const saved = list.find((p) => p.id === d.providerId);
           const isBuiltin = !d.isNew && saved?.canEdit === false;
-          const isDefault = !d.isNew && d.providerId === defaultId;
           return (
             <ProviderCard
               key={d.isNew ? `new-${idx}` : d.providerId}
@@ -175,7 +167,6 @@ export function ModelsPage() {
               saved={saved}
               models={isBuiltin ? models : undefined}
               isBuiltin={isBuiltin}
-              isDefault={isDefault}
               busy={busy}
               codexAccount={
                 isBuiltin
@@ -193,7 +184,6 @@ export function ModelsPage() {
               onToggle={() => patchDraft(idx, { expanded: !d.expanded })}
               onSave={() => void saveDraft(d)}
               onSaveModels={(next) => void saveModelsOnly(d.providerId, next)}
-              onSetDefault={() => saved && void setDefault(saved)}
               onRemove={() => {
                 if (d.isNew) setDrafts((prev) => prev.filter((_, i) => i !== idx));
                 else if (saved) void removeProvider(saved);

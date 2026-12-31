@@ -58,8 +58,10 @@ type codexProviderList struct {
 			} `json:"auth"`
 		} `json:"settings"`
 	} `json:"data"`
+	// DefaultProviderID 是 codex 的 model_provider（config.toml 的默认提供商）。
+	// 只用于删除时兜底（不落回 openai 会让之后所有 thread/start 报 not found），
+	// 不再作为「默认提供商」暴露给界面；CanChangeDefault 本应用用不到，不解析。
 	DefaultProviderID string `json:"defaultProviderId"`
-	CanChangeDefault  bool   `json:"canChangeDefault"`
 }
 
 // handleProviders 是 /api/providers：GET 列表、POST 新建/编辑、DELETE 删除。
@@ -70,14 +72,12 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		views, defID, canChange, err := s.providerViews()
+		views, _, err := s.providerViews()
 		if err != nil {
 			writeClientErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"data": views, "defaultProviderId": defID, "canChangeDefault": canChange,
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"data": views})
 	case http.MethodPost:
 		s.writeProvider(w, r)
 	case http.MethodDelete:
@@ -87,7 +87,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleProvidersAction 是 /api/providers/<action>：default（设默认）、models（存模型配置）、
+// handleProvidersAction 是 /api/providers/<action>：models（存模型配置）、
 // fetch-models（向端点拉模型列表）。
 func (s *Server) handleProvidersAction(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
@@ -99,8 +99,6 @@ func (s *Server) handleProvidersAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch strings.TrimPrefix(r.URL.Path, "/api/providers/") {
-	case "default":
-		s.setDefaultProvider(w, r)
 	case "models":
 		s.saveProviderModels(w, r)
 	case "fetch-models":
@@ -154,10 +152,14 @@ func (s *Server) callProviderList() (codexProviderList, error) {
 }
 
 // providerViews 把 codex 的提供商列表与本应用存的模型 id 列表合并成视图。
-func (s *Server) providerViews() ([]providerView, string, bool, error) {
+//
+// 第二个返回值是 codex 侧的 model_provider（config.toml 的默认提供商）：**只给
+// 删除时兜底用**（删掉它不落回 openai 会让之后所有 thread/start 报 not found），
+// 不再作为「默认提供商」暴露给界面——「新对话用哪一档」只有 settings.selected 一份。
+func (s *Server) providerViews() ([]providerView, string, error) {
 	list, err := s.callProviderList()
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", err
 	}
 	st := s.deps.Settings.Get()
 	views := make([]providerView, 0, len(list.Data))
@@ -177,11 +179,11 @@ func (s *Server) providerViews() ([]providerView, string, bool, error) {
 		}
 		views = append(views, v)
 	}
-	return views, list.DefaultProviderID, list.CanChangeDefault, nil
+	return views, list.DefaultProviderID, nil
 }
 
 func (s *Server) providerByID(id string) (providerView, error) {
-	views, _, _, err := s.providerViews()
+	views, _, err := s.providerViews()
 	if err != nil {
 		return providerView{}, err
 	}
@@ -290,7 +292,7 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 id"})
 		return
 	}
-	views, defaultID, _, err := s.providerViews()
+	views, defaultID, err := s.providerViews()
 	if err != nil {
 		writeClientErr(w, err)
 		return
@@ -323,7 +325,14 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.deps.Settings.Update(func(st *settings.Settings) { delete(st.ProviderModels, id) }); err != nil {
+	if err := s.deps.Settings.Update(func(st *settings.Settings) {
+		delete(st.ProviderModels, id)
+		// 选中项悬空（指向被删的提供商）时清掉：新对话回到「还没选模型」，
+		// 而不是拿着一个不存在的 provider 去建 thread（那会 502）。
+		if st.Selected.Provider == id {
+			st.Selected = settings.Selection{}
+		}
+	}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -331,21 +340,6 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	// "Model metadata not found" 警告消失得莫名其妙——它们已经没有任何 provider 会用到）。
 	if err := s.syncModelCatalog(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) setDefaultProvider(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProviderID string `json:"providerId"`
-	}
-	if err := readJSON(r, &body); err != nil || strings.TrimSpace(body.ProviderID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "providerId 不能为空"})
-		return
-	}
-	if _, err := s.callClient("modelProvider/default/set", map[string]any{"providerId": strings.TrimSpace(body.ProviderID)}); err != nil {
-		writeClientErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

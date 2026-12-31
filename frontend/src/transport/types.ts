@@ -123,6 +123,18 @@ export interface WorkspaceEntry {
   exists: boolean;
 }
 
+/**
+ * 「新对话用哪一档模型」：provider + model + 推理等级（对齐 ccweb / dsh 的 selected）。
+ *
+ * effort 的空串是**有效值**（默认档：不向 API 声明推理等级）；零值整份表示还没选过。
+ * 它只决定新建对话用哪一档，已有对话读各自记录（conversation.Record）。
+ */
+export interface Selection {
+  provider: string;
+  model: string;
+  effort?: string;
+}
+
 export interface ModelInfo {
   id: string;
   model: string;
@@ -167,8 +179,6 @@ export interface ProviderInfo {
 
 export interface ProviderListResponse {
   data: ProviderInfo[];
-  defaultProviderId?: string;
-  canChangeDefault?: boolean;
 }
 
 // TurnInputItem 是 turn/start.input 的结构化输入项（codex 的 UserInput 联合体）。
