@@ -101,7 +101,7 @@ interface TabDragView {
   left: number | null;
 }
 
-export function RightSidebar() {
+export function RightSidebar({ onClose }: { onClose?: () => void }) {
   const toggleRight = useAppStore((s) => s.toggleRight);
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
@@ -653,12 +653,12 @@ export function RightSidebar() {
     <div className="flex h-full min-h-0 w-full" data-right-sidebar>
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col border-l border-line bg-panel">
         {/* 标签条 */}
-        <div className="flex h-14 shrink-0 items-center gap-1 border-b border-line pl-1.5 pr-1">
+        <div className="flex h-14 shrink-0 items-center gap-1 border-b border-line pl-1.5 pr-1 pointer-coarse:h-15">
           <div
             ref={tabStripRef}
             className="relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto thin-scroll"
           >
-            {onStartPage && <span className="shrink-0 px-1.5 text-[12px] font-medium text-ink">开始</span>}
+            {onStartPage && <span className="shrink-0 px-1.5 text-[12px] font-medium text-ink pointer-coarse:text-[13.5px]">开始</span>}
             {tabs.map((tab) => {
               const active = tab.id === activeTabId;
               const dragging = tabDrag?.id === tab.id;
@@ -667,7 +667,7 @@ export function RightSidebar() {
                   key={tab.id}
                   data-tab-id={tab.id}
                   onPointerDown={(event) => onTabPointerDown(event, tab)}
-                  className={`flex shrink-0 items-center gap-1 rounded-md text-[11.5px] ${
+                  className={`flex shrink-0 items-center gap-1 rounded-md text-[11.5px] pointer-coarse:text-[13px] ${
                     active ? "bg-canvas font-medium text-ink shadow-sm" : "text-muted hover:bg-panel-strong hover:text-ink"
                   }${dragging ? " cursor-grabbing select-none opacity-50" : ""}`}
                 >
@@ -679,13 +679,13 @@ export function RightSidebar() {
                       setActive(tab.id);
                     }}
                     aria-pressed={active}
-                    className="flex max-w-[9rem] items-center gap-1 py-1.5 pl-2 pr-1"
+                    className="flex max-w-[9rem] items-center gap-1 py-1.5 pl-2 pr-1 pointer-coarse:max-w-[11rem] pointer-coarse:py-2 pointer-coarse:pl-2.5"
                     title={tab.label}
                   >
-                    {tab.kind === "files" && <IconFileText size={12} className="shrink-0" />}
-                    {tab.kind === "git" && <IconGitBranch size={12} className="shrink-0" />}
-                    {tab.kind === "terminal" && <IconTerminal size={12} className="shrink-0" />}
-                    {tab.kind === "subagent" && <IconSpark size={12} className="shrink-0" />}
+                    {tab.kind === "files" && <IconFileText size={12} className="shrink-0 pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />}
+                    {tab.kind === "git" && <IconGitBranch size={12} className="shrink-0 pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />}
+                    {tab.kind === "terminal" && <IconTerminal size={12} className="shrink-0 pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />}
+                    {tab.kind === "subagent" && <IconSpark size={12} className="shrink-0 pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />}
                     <span className="truncate">{tab.label}</span>
                   </button>
                   <button
@@ -693,11 +693,11 @@ export function RightSidebar() {
                     // 从 × 上按下不该起拖：那是一次「关掉这个标签」。
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={() => closeTab(tab.id)}
-                    className="mr-1 rounded p-0.5 text-faint hover:bg-panel-strong hover:text-danger"
+                    className="mr-1 rounded p-0.5 text-faint hover:bg-panel-strong hover:text-danger pointer-coarse:p-1.5"
                     aria-label={`关闭 ${tab.label}`}
                     title={tab.kind === "terminal" ? "隐藏终端标签（进程继续运行）" : "关闭该标签"}
                   >
-                    <IconClose size={11} />
+                    <IconClose size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
                   </button>
                 </span>
               );
@@ -718,21 +718,21 @@ export function RightSidebar() {
               <button
                 type="button"
                 onClick={() => setActive("")}
-                className="rounded-md p-1.5 text-muted hover:bg-panel-strong hover:text-ink"
+                className="rounded-md p-1.5 text-muted hover:bg-panel-strong hover:text-ink pointer-coarse:p-2"
                 aria-label="回到开始页"
                 title="回到开始页"
               >
-                <IconPlus size={15} />
+                <IconPlus size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
               </button>
             )}
             <button
               type="button"
-              onClick={() => toggleRight(false)}
-              className="rounded-md p-1.5 text-faint hover:bg-panel-strong hover:text-ink"
-              title="收起右侧面板"
-              aria-label="收起右侧面板"
+              onClick={() => (onClose ? onClose() : toggleRight(false))}
+              className="rounded-md p-1.5 text-faint hover:bg-panel-strong hover:text-ink pointer-coarse:p-2"
+              title="关闭右侧栏"
+              aria-label="关闭右侧栏"
             >
-              <IconClose size={15} />
+              <IconClose size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
             </button>
           </div>
         </div>
@@ -797,9 +797,9 @@ export function RightSidebar() {
                         aria-expanded={terminalMenuAnchor !== null}
                         title="查看服务端保留的终端"
                         onClick={(event) => setTerminalMenuAnchor(event.currentTarget)}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] font-medium text-ink-2 transition hover:border-line-strong hover:text-ink"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] font-medium text-ink-2 transition hover:border-line-strong hover:text-ink pointer-coarse:px-3 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px]"
                       >
-                        <IconTerminal size={13} className="shrink-0 text-brand" />
+                        <IconTerminal size={13} className="shrink-0 text-brand pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                         <span>终端会话 {terminalRoster.length}</span>
                       </button>
                     </div>
@@ -836,14 +836,14 @@ export function RightSidebar() {
                           key={card.kind}
                           type="button"
                           onClick={() => openTab(card.kind)}
-                          className="flex h-full min-w-0 items-start gap-2.5 rounded-2xl border border-line bg-canvas px-3 py-3 text-left transition hover:border-line-strong hover:bg-panel/60"
+                          className="flex h-full min-w-0 items-start gap-2.5 rounded-2xl border border-line bg-canvas px-3 py-3 text-left transition hover:border-line-strong hover:bg-panel/60 pointer-coarse:gap-3 pointer-coarse:px-3.5 pointer-coarse:py-4"
                         >
-                          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel-strong">
-                            <Icon size={15} className={card.tone} />
+                          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel-strong pointer-coarse:h-9 pointer-coarse:w-9">
+                            <Icon size={15} className={`${card.tone} pointer-coarse:h-[18px] pointer-coarse:w-[18px]`} />
                           </span>
                           <span className="min-w-0">
-                            <span className="block truncate text-[12.5px] font-medium text-ink">{card.title}</span>
-                            <span className="mt-0.5 block text-[10.5px] leading-relaxed text-muted">{card.desc}</span>
+                            <span className="block truncate text-[12.5px] font-medium text-ink pointer-coarse:text-[13.5px]">{card.title}</span>
+                            <span className="mt-0.5 block text-[10.5px] leading-relaxed text-muted pointer-coarse:text-[11.5px]">{card.desc}</span>
                           </span>
                         </button>
                       );
@@ -854,9 +854,9 @@ export function RightSidebar() {
                       type="button"
                       onClick={() => setSettingsOpen(true)}
                       aria-label="右侧栏设置"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[11.5px] font-medium text-muted transition hover:border-line-strong hover:bg-panel hover:text-ink"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[11.5px] font-medium text-muted transition hover:border-line-strong hover:bg-panel hover:text-ink pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
                     >
-                      <IconSettings size={14} className="shrink-0" />
+                      <IconSettings size={14} className="shrink-0 pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
                       设置
                     </button>
                   </div>

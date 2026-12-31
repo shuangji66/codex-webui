@@ -368,7 +368,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         }}
         rows={3}
         placeholder="给 Codex 发消息，或输入 / 使用命令…"
-        className="w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[14px] text-ink placeholder:text-faint outline-none"
+        className="w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[14px] text-ink placeholder:text-faint outline-none pointer-coarse:text-[16px]"
       />
 
       {/* 工具条是容器查询的容器（对齐 ccweb）：权限档位与 Plan 的文本按**这一行**的
@@ -388,9 +388,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           aria-haspopup="menu"
           aria-expanded={addAnchor !== null}
           title="添加文件、图片或技能"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-panel-strong hover:text-ink disabled:opacity-40"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-panel-strong hover:text-ink disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
         >
-          <IconPlus size={17} />
+          <IconPlus size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
         </button>
 
         {/* 权限模式：4 档预设的一级列表（与 dsh 同一套档位） */}
@@ -409,13 +409,13 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           aria-label="Plan 模式"
           aria-pressed={planActive}
           onClick={pickPlan}
-          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium outline-none transition ${
+          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium outline-none transition pointer-coarse:h-10 pointer-coarse:text-[12.5px] ${
             planActive
               ? "bg-brand text-on-brand hover:bg-brand-hover"
               : "text-muted hover:bg-panel-strong hover:text-ink"
           }`}
         >
-          <IconFileText size={13} className="shrink-0" />
+          <IconFileText size={13} className="shrink-0 pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
           <span className="@max-[460px]:hidden">Plan</span>
         </button>
 
@@ -439,9 +439,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               onClick={() => void interrupt()}
               aria-label="中断本轮"
               title="中断本轮"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-canvas transition hover:opacity-90"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-canvas transition hover:opacity-90 pointer-coarse:h-10 pointer-coarse:w-10"
             >
-              <IconStop size={13} />
+              <IconStop size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
             </button>
           )}
           <button
@@ -450,9 +450,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             onClick={() => void submit()}
             aria-label="发送"
             title="发送（Enter）"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-brand text-on-brand transition hover:bg-brand-hover disabled:opacity-40"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-brand text-on-brand transition hover:bg-brand-hover disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
           >
-            <IconSend size={15} />
+            <IconSend size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
           </button>
         </div>
       </div>

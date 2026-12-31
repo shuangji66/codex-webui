@@ -181,14 +181,14 @@ export function BackgroundTerminalsButton({ threadId }: { threadId: string | nul
           const el = e.currentTarget;
           setAnchor((prev) => (prev === null ? el : null));
         }}
-        className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-brand hover:bg-brand/10"
+        className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-brand hover:bg-brand/10 pointer-coarse:px-2 pointer-coarse:py-1.5"
         aria-label={`后台命令 ${items.length} 个进行中`}
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         title="后台命令"
       >
-        <IconTerminal size={15} />
-        <span className="text-[11.5px] font-medium">{items.length}</span>
+        <IconTerminal size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+        <span className="text-[11.5px] font-medium pointer-coarse:text-[12.5px]">{items.length}</span>
       </button>
       <Menu
         open={anchor !== null}

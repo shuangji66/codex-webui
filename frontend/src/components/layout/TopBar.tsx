@@ -42,19 +42,19 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
         : "新对话";
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-3 md:px-4">
+    <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-3 md:px-4 pointer-coarse:h-15">
       <div className="flex min-w-0 items-center gap-2">
         {/* 只有移动端的抽屉入口：桌面收起侧栏的开关在侧栏自己的品牌行里 */}
         <button
           type="button"
           onClick={onOpenMobileSidebar}
           aria-label="打开侧栏"
-          className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden"
+          className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden pointer-coarse:p-2"
         >
-          <IconPanel size={17} />
+          <IconPanel size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
         </button>
 
-        <h1 className="truncate text-[14px] font-medium text-ink">{title}</h1>
+        <h1 className="truncate text-[14px] font-medium text-ink pointer-coarse:text-[15px]">{title}</h1>
       </div>
 
       <div className="flex items-center gap-1">
@@ -67,9 +67,9 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
             onClick={() => setView("chat")}
             title="回到对话"
             aria-label="关闭功能页"
-            className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
           >
-            <IconClose size={17} />
+            <IconClose size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
           </button>
         ) : (
           <button
@@ -78,13 +78,13 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
             title="右侧工作区面板"
             aria-label={rightOpen ? "收起右侧栏" : "打开右侧栏"}
             aria-pressed={rightOpen}
-            className={`rounded-lg p-1.5 ${
+            className={`rounded-lg p-1.5 pointer-coarse:p-2 ${
               rightOpen
                 ? "bg-panel-strong text-ink"
                 : "text-muted hover:bg-black/5 hover:text-ink"
             }`}
           >
-            <IconPanel size={17} />
+            <IconPanel size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
           </button>
         )}
       </div>

@@ -523,11 +523,11 @@ export function LeftSidebar({
 
   return (
     <aside className="flex h-full w-full shrink-0 flex-col border-r border-line bg-panel">
-      {/* 顶栏 56px（对齐 ccweb h-14），不画分隔线 */}
-      <div className="flex h-14 shrink-0 items-center gap-2 px-3">
+      {/* 顶栏 56px（对齐 ccweb h-14、触屏 h-15），不画分隔线 */}
+      <div className="flex h-14 shrink-0 items-center gap-2 px-3 pointer-coarse:h-15">
         <div className="flex min-w-0 items-center gap-2">
-          <BrandMark size={25} className="shrink-0" />
-          <span className="truncate text-[15px] font-semibold tracking-tight text-ink">
+          <BrandMark size={25} className="shrink-0 pointer-coarse:h-[28px] pointer-coarse:w-[28px]" />
+          <span className="truncate text-[15px] font-semibold tracking-tight text-ink pointer-coarse:text-[16px]">
             Codex
           </span>
         </div>
@@ -536,22 +536,22 @@ export function LeftSidebar({
             <button
               type="button"
               onClick={onCloseMobile}
-              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden"
+              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden pointer-coarse:p-2"
               aria-label="关闭侧栏"
               title="关闭侧栏"
             >
-              <IconClose size={17} />
+              <IconClose size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
             </button>
           )}
           {onToggleCollapse && (
             <button
               type="button"
               onClick={onToggleCollapse}
-              className="hidden rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink md:block"
+              className="hidden rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink md:block pointer-coarse:p-2"
               aria-label="收起侧栏"
               title="收起侧栏"
             >
-              <IconPanel size={17} />
+              <IconPanel size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
             </button>
           )}
         </div>
@@ -562,9 +562,9 @@ export function LeftSidebar({
         <button
           type="button"
           onClick={startNewChat}
-          className="flex w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-canvas py-2 text-[13px] font-medium text-ink transition hover:bg-panel-strong"
+          className="flex w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-canvas py-2 text-[13px] font-medium text-ink transition hover:bg-panel-strong pointer-coarse:py-2.5 pointer-coarse:text-[14px]"
         >
-          <IconPlus size={15} />
+          <IconPlus size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
           新对话
         </button>
       </div>
@@ -590,7 +590,7 @@ export function LeftSidebar({
                   }`}
                 >
                   {f.icon(15)}
-                  <span className="truncate text-[12.5px]">{f.label}</span>
+                  <span className="truncate text-[12.5px] pointer-coarse:text-[13.5px]">{f.label}</span>
                 </button>
               </div>
             );
@@ -599,10 +599,10 @@ export function LeftSidebar({
 
         {/* 工作区区块 */}
         <div className="mt-4 pb-4">
-          <div className="sticky top-0 z-10 mr-2 flex h-9 items-center gap-1 bg-panel pl-3 pr-1">
+          <div className="sticky top-0 z-10 mr-2 flex h-9 items-center gap-1 bg-panel pl-3 pr-1 pointer-coarse:h-11">
             {searchOpen ? (
               <div className="flex flex-1 items-center gap-1.5">
-                <IconSearch size={13} className="shrink-0 text-faint" />
+                <IconSearch size={13} className="shrink-0 text-faint pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                 <input
                   autoFocus
                   value={search}
@@ -615,7 +615,7 @@ export function LeftSidebar({
                   }}
                   placeholder="搜索工作区或对话"
                   aria-label="搜索工作区或对话"
-                  className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-faint"
+                  className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-faint pointer-coarse:text-[13px]"
                 />
                 <button
                   type="button"
@@ -623,23 +623,23 @@ export function LeftSidebar({
                     setSearch("");
                     setSearchOpen(false);
                   }}
-                  className="shrink-0 rounded px-1 text-[11px] text-muted transition hover:bg-black/5 hover:text-ink"
+                  className="shrink-0 rounded px-1 text-[11px] text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:px-1.5 pointer-coarse:text-[12px]"
                 >
                   取消
                 </button>
               </div>
             ) : (
               <>
-                <span className="text-[12px] font-medium text-muted">工作区</span>
+                <span className="text-[12px] font-medium text-muted pointer-coarse:text-[13px]">工作区</span>
                 <div className="ml-auto flex items-center gap-0.5">
                   <button
                     type="button"
                     title="搜索工作区或对话"
                     aria-label="搜索工作区或对话"
                     onClick={() => setSearchOpen(true)}
-                    className="rounded-md p-1 text-muted hover:bg-panel-strong hover:text-ink"
+                    className="rounded-md p-1 text-muted hover:bg-panel-strong hover:text-ink pointer-coarse:p-2"
                   >
-                    <IconSearch size={14} />
+                    <IconSearch size={14} className="pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
                   </button>
                   <button
                     type="button"
@@ -651,20 +651,20 @@ export function LeftSidebar({
                       const anchor = e.currentTarget;
                       setViewAnchor((prev) => (prev ? null : anchor));
                     }}
-                    className={`rounded-md p-1 hover:bg-panel-strong ${
+                    className={`rounded-md p-1 hover:bg-panel-strong pointer-coarse:p-2 ${
                       viewOptsActive ? "text-brand" : "text-muted hover:text-ink"
                     }`}
                   >
-                    <IconSliders size={14} />
+                    <IconSliders size={14} className="pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
                   </button>
                   <button
                     type="button"
                     title="添加工作区"
                     aria-label="添加工作区"
                     onClick={() => setPickerOpen(true)}
-                    className="rounded-md p-1 text-muted hover:bg-panel-strong hover:text-ink"
+                    className="rounded-md p-1 text-muted hover:bg-panel-strong hover:text-ink pointer-coarse:p-2"
                   >
-                    <IconFolderPlus size={14} />
+                    <IconFolderPlus size={14} className="pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
                   </button>
                 </div>
               </>
@@ -818,19 +818,19 @@ export function LeftSidebar({
                     >
                       {/* 图标位：平时是文件夹，悬停换成展开箭头方向；组里有当前会话时带主题色 */}
                       <span
-                        className={`relative flex h-[15px] w-[15px] shrink-0 items-center justify-center ${
+                        className={`relative flex h-[15px] w-[15px] shrink-0 items-center justify-center pointer-coarse:h-[17px] pointer-coarse:w-[17px] ${
                           holdsActive ? "text-brand" : "text-muted"
                         }`}
                       >
-                        <span className="flex items-center justify-center transition-opacity group-hover/ws:opacity-0">
+                        <span className="flex items-center justify-center transition-opacity md-hover:group-hover/ws:opacity-0">
                           <IconFolder size={14} />
                         </span>
-                        <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity group-hover/ws:opacity-100">
+                        <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity md-hover:group-hover/ws:opacity-100">
                           {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
                         </span>
                       </span>
-                      <span className="truncate text-[12.5px] font-medium">{g.name}</span>
-                      {!g.exists && <span className="shrink-0 text-[10px] text-warn">不可用</span>}
+                      <span className="truncate text-[12.5px] font-medium pointer-coarse:text-[13.5px]">{g.name}</span>
+                      {!g.exists && <span className="shrink-0 text-[10px] text-warn pointer-coarse:text-[11px]">不可用</span>}
                     </button>
                     {g.workspace && (
                       <>
@@ -844,11 +844,11 @@ export function LeftSidebar({
                             const anchor = e.currentTarget;
                             setWsMenu(wsMenu?.key === g.key ? null : { key: g.key, anchor });
                           }}
-                          className={`rounded-md p-0.5 text-muted transition hover:bg-black/5 hover:text-ink ${
-                            wsMenu?.key === g.key ? "block" : "opacity-0 group-hover/ws:opacity-100"
+                          className={`rounded-md p-0.5 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 pointer-coarse:h-9 pointer-coarse:w-9 ${
+                            wsMenu?.key === g.key ? "block" : "opacity-0 md-hover:group-hover/ws:opacity-100"
                           }`}
                         >
-                          <IconDots size={13} />
+                          <IconDots size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                         </button>
                         <button
                           type="button"
@@ -858,9 +858,9 @@ export function LeftSidebar({
                             e.stopPropagation();
                             startNewChatIn(g.key);
                           }}
-                          className="rounded-md p-0.5 text-muted opacity-0 transition hover:bg-black/5 hover:text-ink group-hover/ws:opacity-100"
+                          className="rounded-md p-0.5 text-muted opacity-0 transition hover:bg-black/5 hover:text-ink md-hover:group-hover/ws:opacity-100 pointer-coarse:p-1.5 pointer-coarse:h-9 pointer-coarse:w-9 pointer-coarse:opacity-100"
                         >
-                          <IconPlus size={13} />
+                          <IconPlus size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                         </button>
                       </>
                     )}
@@ -976,8 +976,8 @@ function DraftRow({ onOpen }: { onOpen: () => void }) {
         className="flex min-w-0 flex-1 items-center gap-2 text-left"
       >
         {/* 状态灯位空着：草稿态没有 thread，也没有任何需要指示的状态 */}
-        <span className="h-[14px] w-[14px] shrink-0" />
-        <span className="truncate text-[12px] font-medium text-ink">新对话</span>
+        <span className="h-[14px] w-[14px] shrink-0 pointer-coarse:h-4 pointer-coarse:w-4" />
+        <span className="truncate text-[12px] font-medium text-ink pointer-coarse:text-[13px]">新对话</span>
       </button>
     </div>
   );
@@ -1080,11 +1080,11 @@ function SessionRow({
         onClick={onOpen}
         className={`flex min-w-0 flex-1 items-center gap-2 text-left ${conv.archived ? "opacity-60" : ""}`}
       >
-        <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+        <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center pointer-coarse:h-4 pointer-coarse:w-4">
           <SessionDot mark={mark} />
         </span>
         {showWorkspace && (
-          <span className="max-w-[38%] shrink-0 truncate text-[10px] text-faint">{workspaceName}</span>
+          <span className="max-w-[38%] shrink-0 truncate text-[10px] text-faint pointer-coarse:text-[11px]">{workspaceName}</span>
         )}
         {renaming ? (
           <input
@@ -1100,7 +1100,7 @@ function SessionRow({
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               if (e.key === "Escape") onRenameEnd();
             }}
-            className="min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-[12px] text-ink"
+            className="min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-[12px] text-ink pointer-coarse:text-[13px]"
           />
         ) : (
           <span
@@ -1108,19 +1108,19 @@ function SessionRow({
               e.stopPropagation();
               onStartRename();
             }}
-            className={`truncate text-[12px] ${active ? "font-medium text-ink" : "text-ink-2"}`}
+            className={`truncate text-[12px] pointer-coarse:text-[13px] ${active ? "font-medium text-ink" : "text-ink-2"}`}
           >
             {title}
           </span>
         )}
-        {conv.pinned && <IconPin size={11} className="shrink-0 text-brand" />}
+        {conv.pinned && <IconPin size={11} className="shrink-0 text-brand pointer-coarse:h-3 pointer-coarse:w-3" />}
         {conv.archived && (
-          <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted">归档</span>
+          <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted pointer-coarse:px-1.5 pointer-coarse:text-[10px]">归档</span>
         )}
       </button>
 
-      {/* 行尾快捷操作：悬停显形（对齐 ccweb），触屏/菜单里同样能点 */}
-      <div className="flex items-center gap-0.5 opacity-0 transition group-hover/session:opacity-100">
+      {/* 行尾快捷操作：桌面靠悬停显形；触屏常驻只留「···」，归档/置顶在菜单里点得到 */}
+      <div className="flex items-center gap-0.5 md-hover:opacity-0 md-hover:transition md-hover:group-hover/session:opacity-100 md-hover:group-has-focus-visible/session:opacity-100">
         <button
           type="button"
           title={conv.archived ? "取消归档" : "归档"}
@@ -1129,11 +1129,11 @@ function SessionRow({
             e.stopPropagation();
             void archiveConversation(conv.id, !conv.archived);
           }}
-          className={`rounded p-0.5 hover:bg-black/5 ${
+          className={`hidden rounded p-0.5 hover:bg-black/5 md-hover:inline-flex pointer-coarse:p-1.5 ${
             conv.archived ? "text-brand" : "text-muted hover:text-ink"
           }`}
         >
-          <IconArchive size={13} />
+          <IconArchive size={13} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
         <button
           type="button"
@@ -1144,9 +1144,9 @@ function SessionRow({
             e.stopPropagation();
             void pinConversation(conv.id, !conv.pinned);
           }}
-          className={`rounded p-0.5 hover:bg-black/5 ${conv.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
+          className={`hidden rounded p-0.5 hover:bg-black/5 md-hover:inline-flex pointer-coarse:p-1.5 ${conv.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
         >
-          <IconPin size={13} />
+          <IconPin size={13} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
         <button
           type="button"
@@ -1156,9 +1156,9 @@ function SessionRow({
             e.stopPropagation();
             onMenu(e.currentTarget);
           }}
-          className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink"
+          className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
         >
-          <IconDots size={13} />
+          <IconDots size={13} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
       </div>
 

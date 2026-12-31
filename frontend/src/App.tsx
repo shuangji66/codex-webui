@@ -17,6 +17,7 @@ import { SystemDialogs } from "./components/common/SystemDialogs";
 import { apiGet } from "./lib/api";
 import { useSidebarCollapsed, setSidebarCollapsed } from "./lib/sidebarCollapsed";
 import {
+  DOCK_MIN,
   RIGHTBAR_DEFAULT,
   RIGHTBAR_MAX,
   RIGHTBAR_MIN,
@@ -45,6 +46,10 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>("general");
   // 没有托管 codex 且 PATH 也没有时提示一次（可去部署页一键安装）。
   const [showDeployHint, setShowDeployHint] = useState(false);
+  // 浮层态的右侧栏要独占整个视口，抽屉打开时顺手关掉左侧栏抽屉。
+  useEffect(() => {
+    if (rightOpen && viewport < DOCK_MIN) setMobileSidebar(false);
+  }, [rightOpen, viewport]);
   // 对话区实际宽度由容器自己量（窄屏时左栏是抽屉、宽度不由 columns 决定），
   // 量出来再按 dsh 的比例算出正文列宽，消息区与输入框共用这一份。
   // **必须在提前 return 之前调**：hook 数量在登录态 / 加载态之间必须一致。
@@ -110,7 +115,7 @@ export function App() {
             className="absolute inset-0 h-full w-full bg-black/40"
             onClick={() => setMobileSidebar(false)}
           />
-          <div className="relative z-10 h-full">
+          <div className="relative z-10 h-full w-[86vw] max-w-[330px] shadow-2xl">
             <LeftSidebar
               onCloseMobile={() => setMobileSidebar(false)}
               onOpenSettings={(tab) => {
@@ -124,7 +129,12 @@ export function App() {
 
       {/* 主区 */}
       <main ref={centerRef} className="relative flex min-w-0 flex-1 flex-col">
-        <TopBar onOpenMobileSidebar={() => setMobileSidebar(true)} />
+        <TopBar
+          onOpenMobileSidebar={() => {
+            setMobileSidebar(true);
+            if (rightOpen) useAppStore.getState().toggleRight(false);
+          }}
+        />
         <ErrorBanner />
         {showDeployHint && <DeployHintBanner onOpen={() => openSettings("deploy")} onClose={() => setShowDeployHint(false)} />}
 
@@ -159,12 +169,17 @@ export function App() {
         </div>
       </main>
 
-      {/* 右侧栏是整高的常驻停靠区（与 ccweb 一致）：放在 main 外面，从窗口顶端到
-          底端，不被 TopBar 压住、也不随 TopBar 缩窄。宽度由 columns 解算：
-          空间不够时先收窄、再整个让位（对话区保住 CENTER_MIN）。
-          **显隐只看 `columns.rightbar`**，不再叠 `lg:block`：CSS 断点与 DOCK_MIN
-          差 24px，会在 1000–1023px 之间留下一条没有面板的孤立拖动条。 */}
-      <RightSidebarDesktop width={columns.rightbar} />
+      {/* 右侧栏：视口够宽时停靠在 main 右侧（整高，不被 TopBar 压住）；
+          窄于 DOCK_MIN 时按 ccweb 改为全屏抽屉浮层，否则移动端点顶栏的开关打开了也看不到面板。
+          显隐只看 `columns.rightbar`（停靠态）或 `rightOpen`（浮层态），不再叠 `lg:block`：
+          CSS 断点与 DOCK_MIN 差 24px，会在 1000–1023px 之间留下一条没有面板的孤立拖动条。 */}
+      {viewport >= DOCK_MIN ? (
+        <RightSidebarDesktop width={columns.rightbar} />
+      ) : (
+        rightOpen && view === "chat" && (
+          <RightSidebarOverlay viewport={viewport} onClose={() => useAppStore.getState().toggleRight(false)} />
+        )
+      )}
 
       {/* 两条分栏拖动条：跨在分栏线上（外 4px / 内 4px），绝对定位在根容器上，
           与 dsh 的 DragHandle 同一做法——侧栏自己 overflow-hidden，线画在里面会被裁掉。 */}
@@ -221,6 +236,33 @@ function RightSidebarDesktop({ width }: { width: number }) {
     <div className="hidden h-full shrink-0 md:block" style={{ width }}>
       <RightSidebar />
     </div>
+  );
+}
+
+/** 窄屏右侧栏浮层（对齐 ccweb 的 RightSidebarDock 浮层态）：
+ *  手机 (<768px) 全屏抽屉；平板 / 窄窗口 (768–DOCK_MIN) 460px 右侧抽屉 + 遮罩。 */
+function RightSidebarOverlay({ viewport, onClose }: { viewport: number; onClose: () => void }) {
+  const phone = viewport < 768;
+  return (
+    <>
+      {!phone && (
+        <button
+          type="button"
+          aria-label="关闭右侧栏"
+          className="fixed inset-0 z-40 h-full w-full bg-black/35"
+          onClick={onClose}
+        />
+      )}
+      <div
+        className={
+          phone
+            ? "fixed inset-0 z-50 h-[100dvh] w-full bg-canvas"
+            : "fixed inset-y-0 right-0 z-50 h-[100dvh] w-full max-w-[460px] bg-canvas shadow-2xl"
+        }
+      >
+        <RightSidebar onClose={onClose} />
+      </div>
+    </>
   );
 }
 

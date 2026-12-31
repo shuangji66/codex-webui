@@ -372,7 +372,7 @@ function TerminalSession({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 bg-canvas">
-        <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
+        <div ref={hostRef} className="ccweb-term absolute inset-0 overflow-hidden" />
         {dead && (
           <div className="absolute inset-0 flex items-center justify-center bg-canvas/80 px-5 backdrop-blur-[1px]">
             <div className="w-full max-w-[300px] rounded-xl border border-line bg-canvas p-3 text-center shadow-soft">

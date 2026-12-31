@@ -107,6 +107,33 @@
   --sh-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
+/* 触屏（pointer: coarse）整体放大一档，对齐 ccweb：
+ * 判据用指针类型而不是宽度断点——窄窗口里的鼠标照样点得准，平板接键盘也仍按触屏放大。
+ * 三栏表头统一 56→60px，侧栏每行内边距 6→8px，按钮命中区 p-1.5→p-2。 */
+@custom-variant pointer-coarse (@media (pointer: coarse));
+/* 只有「宽屏 + 鼠标」才悬停显形（对齐 ccweb）：平板横屏过了 md 但没有 hover，
+ * 最后排掉 any-pointer: coarse 防止 iPad 接键盘后主指针改报 fine 而丢掉入口。 */
+@custom-variant md-hover (@media (width >= 48rem) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)));
+
+/* 移动端 16px 起，避免 iOS 聚焦输入框时自动放大页面（ccweb 同款）。 */
+@media (pointer: coarse) {
+  textarea,
+  input,
+  select {
+    font-size: 16px;
+  }
+  .side-row {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+}
+
+/* 终端宿主的 touch-action：xterm 6 的 viewport 不是原生滚动容器，单指手势交给
+ * lib/terminalTouch 的触摸滚动处理；pinch-zoom 保留双指缩放（不要写 none）。 */
+.ccweb-term {
+  touch-action: pinch-zoom;
+}
+
 * {
   box-sizing: border-box;
 }

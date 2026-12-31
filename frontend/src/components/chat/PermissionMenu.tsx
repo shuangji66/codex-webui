@@ -105,7 +105,7 @@ export function PermissionMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         title={`权限模式：${label}${current ? `（沙箱 ${current.sandbox} · 审批 ${current.approvalPolicy}）` : ""}`}
-        className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] outline-none transition hover:bg-panel-strong ${
+        className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] outline-none transition hover:bg-panel-strong pointer-coarse:h-10 pointer-coarse:text-[12.5px] ${
           danger ? "text-danger" : "text-muted hover:text-ink"
         }`}
       >
@@ -113,7 +113,7 @@ export function PermissionMenu({
         <span className={`max-w-[9rem] truncate ${labelClassName}`}>{label}</span>
         <IconChevronDown
           size={11}
-          className={`shrink-0 opacity-60 transition-transform ${open ? "rotate-180" : ""}`}
+          className={`shrink-0 opacity-60 transition-transform pointer-coarse:h-[13px] pointer-coarse:w-[13px] ${open ? "rotate-180" : ""}`}
         />
       </button>
 

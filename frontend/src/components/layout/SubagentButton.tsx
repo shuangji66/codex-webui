@@ -48,14 +48,14 @@ export function SubagentButton({ items }: { items: Item[] }) {
           const el = e.currentTarget;
           setAnchor((prev) => (prev === null ? el : null));
         }}
-        className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-black/5 hover:text-ink"
+        className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:px-2 pointer-coarse:py-1.5"
         aria-label={`子智能体 ${entries.length} 个`}
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         title="子智能体"
       >
-        <IconSpark size={15} />
-        <span className="text-[11.5px] font-medium">{entries.length}</span>
+        <IconSpark size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+        <span className="text-[11.5px] font-medium pointer-coarse:text-[12.5px]">{entries.length}</span>
       </button>
       <Menu
         open={anchor !== null}
