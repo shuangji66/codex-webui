@@ -299,6 +299,9 @@ export function McpPage() {
             <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
               {srv.type}
             </span>
+            {srv.builtin && (
+              <span className="rounded-full bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">内置</span>
+            )}
             {!srv.enabled && (
               <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-warn dark:bg-amber-950/30">
                 已停用
@@ -353,22 +356,29 @@ export function McpPage() {
                     登出
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => setDraft(draftOf(srv))}
-                >
-                  编辑
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => void confirmRemove(srv)}
-                >
-                  <IconTrash size={12} />
-                </Button>
+                {/* 内置服务（本应用自己维护的浏览器 / Office）只留探测与启停：
+                    配置由后端每次启动写回，改完下次启动又变回去、删掉下次启动又长出来。
+                    想临时关掉用「停用」（写 enabled=false，重启后保持）。 */}
+                {!srv.builtin && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setDraft(draftOf(srv))}
+                  >
+                    编辑
+                  </Button>
+                )}
+                {!srv.builtin && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void confirmRemove(srv)}
+                  >
+                    <IconTrash size={12} />
+                  </Button>
+                )}
               </span>
             )}
           </div>
@@ -417,6 +427,11 @@ export function McpPage() {
           {srv.enabled === false && (
             <div className="mt-1 text-[10.5px] text-faint">
               停用期间 codex 不连接它（config 里 enabled = false），启用后原样写回。
+            </div>
+          )}
+          {srv.builtin && (
+            <div className="mt-1 text-[10.5px] text-faint">
+              内置服务由本应用自动维护（浏览器 / Office 运行时），不能编辑或删除；需要临时关掉请用「停用」。
             </div>
           )}
           {rt?.toolsError && (

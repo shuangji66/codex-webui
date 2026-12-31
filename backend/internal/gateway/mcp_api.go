@@ -40,7 +40,9 @@ import (
 //     原样回传：列表与回包一律掩码，保存时按掩码还原（见 mcp_mask.go）。
 //
 // 与 ccweb 的差异（按 codex 的实际情况）：
-//   - 没有内置 MCP（ccweb 有 ccweb / ccweb-web / ccweb-browser …），不做「内置/已添加」双页签；
+//   - 内置 MCP 只有两条（codexwebui-browser / codexwebui-office，见 mcp_builtin.go）：
+//     浏览器与 Office 运行时本来就在本应用托管里，装上却没人用；没有 ccweb 那套
+//     「内置增强 / 内置搜索 / 时间线 / 终端」，也不做「内置/已添加」双页签；
 //   - 没有 alwaysLoad（claude 的延迟加载开关），codex 无对应概念；
 //   - 传输只给 stdio / http（codex 是 streamable HTTP，没有 sse）；
 //   - 改完**新会话立即生效**（config/mcpServer/reload 后已加载的 thread 也会重连），
@@ -82,6 +84,9 @@ type mcpServerView struct {
 	ToolTimeoutSec    *float64          `json:"toolTimeoutSec,omitempty"`
 	EnabledTools      []string          `json:"enabledTools,omitempty"`
 	DisabledTools     []string          `json:"disabledTools,omitempty"`
+	// Builtin 表示这条服务由本应用自己维护（`codexwebui-browser` / `codexwebui-office`）。
+	// 界面据此不给编辑/删除按钮，只留探测与启停；POST/DELETE 也拒绝改它。
+	Builtin bool `json:"builtin,omitempty"`
 }
 
 // mcpSaveBody 是 POST /api/mcp 的请求体。
@@ -363,10 +368,11 @@ func (s *Server) listMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := mcpListResponse{
-		Servers:   viewsOf(userLayer.MCPServers),
-		Project:   []mcpServerView{},
+		Servers:    viewsOf(userLayer.MCPServers),
+		Project:    []mcpServerView{},
 		ConfigPath: userPath,
 	}
+	markBuiltinMCP(resp.Servers)
 	if userLayer.OAuthCallbackURL != nil {
 		resp.OAuth.CallbackURL = *userLayer.OAuthCallbackURL
 	}
@@ -414,6 +420,13 @@ func (s *Server) saveMCP(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(body.Name)
 	if !mcpValidName(name) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "非法的 MCP 服务名：只能用字母、数字、点、下划线与短横线，且不能以符号开头"})
+		return
+	}
+	// 内置服务（本应用自己维护的那几条）不许编辑：改了下次启动会被 EnsureBuiltinMCP
+	// 覆盖回原样，中间那段时间会话里跑的是「用户以为改过、实际马上会消失」的配置。
+	// 启停仍然开放（那是 enabled 字段，Ensure 不会动它）。
+	if isBuiltinMCPServer(name) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "内置 MCP 服务由本应用自动维护（浏览器 / Office），不能编辑；需要临时关掉请用「停用」"})
 		return
 	}
 	typ := strings.ToLower(strings.TrimSpace(body.Type))
@@ -630,6 +643,12 @@ func (s *Server) deleteMCP(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if !mcpValidName(name) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "非法的 MCP 服务名"})
+		return
+	}
+	// 内置服务删不得：删掉之后模型立刻没有那些工具，下次启动 EnsureBuiltinMCP
+	// 又原样写回来——用户看到的是「删了又自己长出来」。只想暂时关掉就用「停用」。
+	if isBuiltinMCPServer(name) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "内置 MCP 服务由本应用自动维护（浏览器 / Office），不能删除；需要临时关掉请用「停用」"})
 		return
 	}
 	if _, err := s.callClient("config/value/write", map[string]any{
@@ -1172,4 +1191,3 @@ func (s *Server) OnGlobalNotification(method string, params json.RawMessage) {
 		go s.finishMCPAuth(cur, p.Success, errText)
 	}
 }
-

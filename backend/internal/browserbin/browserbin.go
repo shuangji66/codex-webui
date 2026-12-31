@@ -5,7 +5,7 @@
 //   - 内核版本必须可解释：出问题时界面要能说出「跑的是 Chromium 161」，
 //     而不是「N 个月前后人装的那一版」。
 //
-// 目录布局（都在 CCWEB_BROWSER_DIR 下，可以被用户直接删掉重装）：
+// 目录布局（都在 <dataDir>/runtime/browser 下，可以被用户直接删掉重装）：
 //
 //	<root>/playwright/<版本>/node_modules/playwright/
 //	<root>/playwright/<版本>/node_modules/playwright-core/

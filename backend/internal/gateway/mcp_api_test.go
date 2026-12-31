@@ -185,7 +185,7 @@ func TestMCPListMasksSecretsAndUsesUserLayer(t *testing.T) {
 		"env":     map[string]any{"GITHUB_TOKEN": "ghp_secret", "PLAIN": "x"},
 	}
 	fake.servers["remote"] = map[string]any{
-		"url":         "https://mcp.example.com/mcp?apikey=topsecret&transport=sse",
+		"url":          "https://mcp.example.com/mcp?apikey=topsecret&transport=sse",
 		"http_headers": map[string]any{"X-Api-Key": "hdr-secret"},
 	}
 	fake.project = map[string]map[string]any{
@@ -346,7 +346,7 @@ func TestMCPProbeUsesSavedNameOnly(t *testing.T) {
 		RuntimeStatus: strPtr("connected"),
 		AuthStatus:    "unsupported",
 		Tools:         map[string]json.RawMessage{"echo": nil, "slow": nil},
-		ServerInfo:    &struct {
+		ServerInfo: &struct {
 			Name    string `json:"name"`
 			Version string `json:"version"`
 		}{Name: "probe-mcp", Version: "1.0.0"},

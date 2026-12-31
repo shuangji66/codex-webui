@@ -47,6 +47,20 @@ import (
 var version = "dev"
 
 func main() {
+	// 子命令：内置 MCP 服务（`codex-webui mcp-browser` / `mcp-office`）。
+	//
+	// 必须在 flag.Parse 之前分流：子命令不接受 `-addr` 这类启动参数，而且 stdin
+	// 是 JSON-RPC 通道（不能有任何多余输出）。codex 用 `config.toml` 里的
+	// command + args 拉起它们（见 gateway.EnsureBuiltinMCP）。
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "mcp-browser":
+			os.Exit(runMCPBrowser())
+		case "mcp-office":
+			os.Exit(runMCPOffice())
+		}
+	}
+
 	// 子路径（baseurl）与 unix socket 路径默认从环境变量获取：
 	//   子路径：CODEXWEBUI_BASEURL > BASEURL（飞牛启动脚本注入的环境变量名）。
 	//   socket：CODEXWEBUI_SOCK > CODEXWEBUI_ADMIN_SOCK > ADMIN_SOCK。
@@ -300,6 +314,18 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	})
 	// 没有 threadId 的通知（MCP OAuth 授权完成等）转给网关处理——按 threadId 分派会丢掉它们。
 	mgr.SetGlobalNotification(srv.OnGlobalNotification)
+
+	// 内置 MCP 服务（codexwebui-browser / codexwebui-office）：幂等写进 codex 的
+	// config.toml。失败只记日志——注册不上不影响面板自己用，最多是模型看不到那几个工具。
+	if err := srv.EnsureBuiltinMCP(); err != nil {
+		log.Printf("同步内置 MCP 服务失败: %v", err)
+	}
+	// Office 安装是后台任务：装完才注册那条服务（没装时连不上、每次会话握手超时）。
+	officeMgr.SetReadyHook(func() {
+		if err := srv.EnsureBuiltinMCP(); err != nil {
+			log.Printf("内置 Office 安装完成，但同步 MCP 配置失败: %v", err)
+		}
+	})
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSig()
