@@ -15,9 +15,8 @@ describe("approvalOptions", () => {
         availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["touch", "/etc/zz"] } }, "cancel"],
       }),
     );
-    expect(opts.map((o) => o.label)).toEqual(["允许一次", "永久允许规则", "拒绝"]);
-    // 没有 acceptForSession 时不该出现那个按钮
-    expect(opts.some((o) => o.label === "本会话都允许")).toBe(false);
+    // 没有 acceptForSession 时不该出现那个按钮；「永久允许规则」一律不给（见下一条）
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "拒绝"]);
   });
 
   it("没有 availableDecisions（老版本）时退回给全部按钮（仍不给「拒绝并中断」）", () => {
@@ -43,14 +42,19 @@ describe("approvalOptions", () => {
     expect(opts[0]).toMatchObject({ style: "primary", result: { decision: "accept" } });
   });
 
-  it("有 proposedExecpolicyAmendment 时多一个「永久允许规则」", () => {
+  // 「永久允许规则」（acceptWithExecpolicyAmendment）会往 CODEX_HOME/rules/default.rules 写
+  // prefix_rule，之后命令永久免审；且复合命令只看第一段（`git pull && npm test` 批准后
+  // `git pull origin main` 直接放行）。和「审批每次由人看一眼」自相矛盾，界面不提供。
+  it("即使 codex 提议了 execpolicy 规则，也不给「永久允许规则」按钮", () => {
     const opts = approvalOptions(
-      pa("item/commandExecution/requestApproval", { proposedExecpolicyAmendment: ["npm", "test"] }),
+      pa("item/commandExecution/requestApproval", {
+        command: "npm test",
+        proposedExecpolicyAmendment: ["npm", "test"],
+        availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm", "test"] } }],
+      }),
     );
-    expect(opts.map((o) => o.label)).toContain("永久允许规则");
-    expect(opts.find((o) => o.label === "永久允许规则")?.result).toEqual({
-      decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm", "test"] } },
-    });
+    expect(opts.map((o) => o.label)).toEqual(["允许一次", "拒绝"]);
+    expect(opts.some((o) => JSON.stringify(o.result).includes("acceptWithExecpolicyAmendment"))).toBe(false);
   });
 
   it("权限升档：本轮 / 本会话 / 拒绝，拒绝回空权限", () => {
@@ -93,7 +97,7 @@ describe("approvalView", () => {
     );
   });
 
-  it("命令审批带上网络上下文与网络/execpolicy 建议", () => {
+  it("命令审批带上网络上下文与网络规则；不再展示 execpolicy 建议规则", () => {
     const v = approvalView(
       pa("item/commandExecution/requestApproval", {
         command: "curl https://example.com",
@@ -104,7 +108,8 @@ describe("approvalView", () => {
     );
     expect(v.detail.find((d) => d.label === "网络")?.value).toBe("https://example.com");
     expect(v.detail.find((d) => d.label === "网络规则")?.value).toBe("allow example.com");
-    expect(v.detail.find((d) => d.label === "建议规则")?.value).toBe("curl");
+    // 「永久允许规则」按钮已移除，对应的「建议规则」详情行也一并去掉
+    expect(v.detail.find((d) => d.label === "建议规则")).toBeUndefined();
   });
 
   it("权限升档：文件系统条目按 access 列成详情行", () => {

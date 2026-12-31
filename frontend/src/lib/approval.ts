@@ -52,20 +52,15 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
           soft: true,
         });
       }
-      if (keep("acceptWithExecpolicyAmendment") && pa.params.proposedExecpolicyAmendment) {
-        opts.push({
-          label: "永久允许规则",
-          hint: "写入 execpolicy，未来匹配命令免审",
-          result: {
-            decision: {
-              acceptWithExecpolicyAmendment: {
-                execpolicy_amendment: pa.params.proposedExecpolicyAmendment,
-              },
-            },
-          },
-          style: "normal",
-        });
-      }
+      // **刻意不提供 `acceptWithExecpolicyAmendment`（「永久允许规则」）**：
+      // 它把 `prefix_rule(pattern=[...], decision="allow")` 写进 `$CODEX_HOME/rules/default.rules`，
+      // 之后的命令永久免审。0.180.0 实测：规则按命令段前缀匹配（`touch /etc/a` 批准后
+      // `touch /etc/b` 仍弹审批），但**复合命令只取第一段**——`git pull && npm test` 批准后
+      // `git pull origin main` 直接放行、后面的 `npm test` 段不再校验。审批的意义在于
+      // 「每次由人看一眼」，落一条永久规则和它自相矛盾（ccweb 也是同样的取舍：
+      // 只接 setMode，不渲染 addRules 的「始终允许」）。
+      // 要少弹审批就改权限档位（4 档预设），那是显式、可预期的配置。
+      //
       // 拒绝一律回 `decline`（命令不执行、模型继续本轮）——不给「拒绝并中断」：
       // `cancel` 会连本轮一起中断，用户只想拒掉这一条命令。codex 0.180.0 实测 `decline`
       // 即使不在 params.availableDecisions 里也被接受（命令标 declined、turn 照常跑完）。
@@ -151,9 +146,9 @@ export function approvalView(pa: PendingApproval): ApprovalView {
       const amendments = Array.isArray(p.proposedNetworkPolicyAmendments)
         ? (p.proposedNetworkPolicyAmendments as Array<{ action?: string; host?: string }>)
         : [];
-      const execRule = Array.isArray(p.proposedExecpolicyAmendment)
-        ? (p.proposedExecpolicyAmendment as unknown[]).map((x) => str(x)).filter(Boolean).join(" ")
-        : "";
+      // `proposedExecpolicyAmendment`（codex 提议的永久规则前缀）不再展示：对应的
+      // 「永久允许规则」按钮已移除（见 approvalOptions 的说明），只留一行没有按钮可点的
+      // 「建议规则」会让人找不到应用入口。
       return {
         kindLabel:
           kind === "writeStdin"
@@ -174,7 +169,6 @@ export function approvalView(pa: PendingApproval): ApprovalView {
             value: `${str(a.action)} ${str(a.host)}`,
             mono: true,
           })),
-          ...(execRule ? [{ label: "建议规则", value: execRule, mono: true }] : []),
         ],
         body: "",
       };
