@@ -72,7 +72,7 @@ func (f *fakeCodexMCP) call(method string, params any) (json.RawMessage, error) 
 			layers = append(layers, l)
 		}
 		return mustJSON(map[string]any{
-			"config": map[string]any{"mcp_servers": f.servers},
+				"config": f.topConfig(),
 			"layers": layers,
 		}), nil
 
@@ -80,7 +80,7 @@ func (f *fakeCodexMCP) call(method string, params any) (json.RawMessage, error) 
 		keyPath, _ := p["keyPath"].(string)
 		value := p["value"]
 		switch {
-		case keyPath == "mcp_oauth_callback_url", keyPath == "mcp_oauth_callback_port":
+		case keyPath == "mcp_oauth_callback_url", keyPath == "mcp_oauth_callback_port", keyPath == "web_search":
 			if value == nil {
 				delete(f.top, keyPath)
 			} else {
@@ -625,4 +625,12 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("等待条件超时")
+}
+
+func (f *fakeCodexMCP) topConfig() map[string]any {
+	m := map[string]any{"mcp_servers": f.servers}
+	for k, v := range f.top {
+		m[k] = v
+	}
+	return m
 }

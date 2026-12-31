@@ -3,6 +3,7 @@ package settings
 
 import (
 	"encoding/json"
+	"net/url"
 	"errors"
 	"fmt"
 	"os"
@@ -29,6 +30,26 @@ const (
 	MaxLoginTTLHours     = 72
 	StepLoginTTLHours    = 12
 )
+const (
+	// DefaultSearchBaseURL 是 DeepSeek 官方 Search / Fetch API 的基地址。
+	DefaultSearchBaseURL = "https://api.deepseek.com/v1/tools"
+	// DefaultSearchCount / SearchMinCount / SearchMaxCount 是搜索结果条数的默认值与边界。
+	DefaultSearchCount = 10
+	SearchMinCount     = 1
+	SearchMaxCount     = 50
+)
+
+// SupportedSearchMarkets 是免费引擎（Bing）的地区取值，空串 = 自动。
+var SupportedSearchMarkets = []string{"", "zh-CN", "en-US", "ja-JP", "ko-KR", "ru-RU", "de-DE", "fr-FR", "es-ES", "pt-BR"}
+
+func validSearchMarket(m string) bool {
+	for _, x := range SupportedSearchMarkets {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
 
 // ValidTCPPort 判断端口是否在可监听范围内。
 func ValidTCPPort(port int) bool { return port >= MinTCPPort && port <= MaxTCPPort }
@@ -67,6 +88,12 @@ type Settings struct {
 	// ProxyURL 是派给 codex 子进程、git 子进程与面板自己请求的 HTTP/HTTPS 代理；
 	// 空表示直连。**不收 SOCKS**（见 NormalizeProxyURL）。
 	ProxyURL string `json:"proxyUrl,omitempty"`
+	// SearchBaseURL / SearchAPIKey / SearchCount / SearchBingMarket 是内置搜索 MCP
+	// （codexwebui-web）的配置：有密钥走 DeepSeek Search/Fetch，无密钥或失败走免费引擎。
+	SearchBaseURL    string `json:"searchBaseUrl,omitempty"`
+	SearchAPIKey     string `json:"searchApiKey,omitempty"`
+	SearchCount      int    `json:"searchCount,omitempty"`
+	SearchBingMarket string `json:"searchBingMarket,omitempty"`
 	// NpmMirror 是注入子进程环境的 npm 镜像源（`npm_config_registry`）。
 	//
 	// 用指针区分「老配置里没有这个字段」（→ 默认阿里云镜像）与「用户显式选了
@@ -136,6 +163,10 @@ type Public struct {
 	AllowedRoots            []string  `json:"allowedRoots,omitempty"`
 	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
 	ProxyURL string `json:"proxyUrl"`
+	SearchBaseURL      string `json:"searchBaseUrl"`
+	SearchAPIKeySet    bool   `json:"searchApiKeySet"`
+	SearchCount        int    `json:"searchCount"`
+	SearchBingMarket   string `json:"searchBingMarket"`
 	// NpmMirror 永远给出确定的取值（永远不是指针）：默认阿里云镜像，
 	// 显式选了「不注入」时是空串。
 	NpmMirror      string `json:"npmMirror"`
@@ -162,6 +193,11 @@ type Patch struct {
 	AllowedRoots            *[]string  `json:"allowedRoots"`
 
 	ProxyURL  *string `json:"proxyUrl"`
+	SearchBaseURL    *string `json:"searchBaseUrl"`
+	SearchAPIKey     *string `json:"searchApiKey"`
+	SearchClearKey   *bool   `json:"searchClearKey"`
+	SearchCount      *int    `json:"searchCount"`
+	SearchBingMarket *string `json:"searchBingMarket"`
 	NpmMirror *string `json:"npmMirror"`
 
 	TCPEnabled    *bool   `json:"tcpEnabled"`
@@ -187,6 +223,17 @@ func (s *Settings) Normalize() {
 		} else {
 			s.NpmMirror = &mirror
 		}
+	}
+	if strings.TrimSpace(s.SearchBaseURL) == "" {
+		s.SearchBaseURL = DefaultSearchBaseURL
+	} else {
+		s.SearchBaseURL = strings.TrimRight(strings.TrimSpace(s.SearchBaseURL), "/")
+	}
+	if s.SearchCount < SearchMinCount || s.SearchCount > SearchMaxCount {
+		s.SearchCount = DefaultSearchCount
+	}
+	if !validSearchMarket(s.SearchBingMarket) {
+		s.SearchBingMarket = ""
 	}
 	s.normalizePermission()
 	s.Selected.Provider = strings.TrimSpace(s.Selected.Provider)
@@ -320,6 +367,10 @@ func (s Settings) public() Public {
 		DefaultApprovalPolicy:   s.DefaultApprovalPolicy,
 		AllowedRoots:            s.AllowedRoots,
 		ProxyURL:                s.ProxyURL,
+		SearchBaseURL:           s.SearchBaseURL,
+		SearchAPIKeySet:         s.SearchAPIKey != "",
+		SearchCount:             s.SearchCount,
+		SearchBingMarket:        s.SearchBingMarket,
 		NpmMirror:               s.NpmMirrorValue(),
 		TCPEnabled:              s.TCPEnabled,
 		TCPPort:                 s.TCPPort,
@@ -403,6 +454,37 @@ func (st *Store) Apply(p Patch) (Public, error) {
 			return Public{}, err
 		}
 		next.ProxyURL = proxy
+	}
+	if p.SearchBaseURL != nil {
+		base := strings.TrimSpace(*p.SearchBaseURL)
+		if base == "" {
+			base = DefaultSearchBaseURL
+		}
+		if err := validateSearchBaseURL(base); err != nil {
+			return Public{}, err
+		}
+		next.SearchBaseURL = strings.TrimRight(base, "/")
+	}
+	if p.SearchAPIKey != nil {
+		if key := strings.TrimSpace(*p.SearchAPIKey); key != "" {
+			next.SearchAPIKey = key
+		}
+	}
+	if p.SearchClearKey != nil && *p.SearchClearKey {
+		next.SearchAPIKey = ""
+	}
+	if p.SearchCount != nil {
+		if *p.SearchCount < SearchMinCount || *p.SearchCount > SearchMaxCount {
+			return Public{}, fmt.Errorf("搜索结果数必须在 %d–%d 之间", SearchMinCount, SearchMaxCount)
+		}
+		next.SearchCount = *p.SearchCount
+	}
+	if p.SearchBingMarket != nil {
+		m := strings.TrimSpace(*p.SearchBingMarket)
+		if !validSearchMarket(m) {
+			return Public{}, fmt.Errorf("不支持的搜索地区 %q", m)
+		}
+		next.SearchBingMarket = m
 	}
 	if p.NpmMirror != nil {
 		mirror, err := NormalizeNpmMirror(*p.NpmMirror)
@@ -494,4 +576,12 @@ func (st *Store) saveLocked() error {
 		return err
 	}
 	return os.Rename(tmp, st.path)
+}
+
+func validateSearchBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("搜索基地址必须是 http(s)")
+	}
+	return nil
 }

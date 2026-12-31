@@ -56,6 +56,9 @@ func (m *Manager) StartThread(cfg ThreadConfig) (thread.ThreadMeta, error) {
 	if cfg.MultiAgentMode != "" {
 		params["config"] = map[string]any{"multi_agent_mode": cfg.MultiAgentMode}
 	}
+	// 禁用原生托管 web_search（codex 在 thread 创建时固化该配置，后续改 config.toml 不会清掉
+	// 已创建 thread 的原生工具）。联网搜索统一走内置 MCP codexwebui-web。
+	params["config"] = mergeConfigOverride(params["config"], map[string]any{"web_search": "disabled"})
 
 	res, err := m.call("thread/start", params)
 	if err != nil {
@@ -105,6 +108,8 @@ func (m *Manager) ResumeThread(threadID string, cfg ThreadConfig, excludeTurns b
 	if cfg.Sandbox != "" {
 		params["sandbox"] = cfg.Sandbox
 	}
+	// 同上：未创建过 live 快照的 thread resume 时也确保不带原生 web_search。
+	params["config"] = mergeConfigOverride(params["config"], map[string]any{"web_search": "disabled"})
 
 	res, err := m.call("thread/resume", params)
 	if err != nil {
@@ -299,4 +304,17 @@ func nonEmptyAny(v any) bool {
 		return strings.TrimSpace(s) != ""
 	}
 	return true
+}
+
+func mergeConfigOverride(existing any, extra map[string]any) map[string]any {
+	out := map[string]any{}
+	if m, ok := existing.(map[string]any); ok {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
 }
