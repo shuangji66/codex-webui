@@ -69,6 +69,13 @@ type Manager struct {
 	// lastResume 记录 thread 上次活跃时间（回收用）。
 	lastActive map[string]time.Time
 	closed     bool
+
+	// globalNotif 接收**没有 threadId** 的通知（如 mcpServer/oauthLogin/completed、
+	// account/login/completed），由网关装配（见 SetGlobalNotification）。
+	//
+	// 实现必须非阻塞、不能同步发 RPC：它跑在 app-server 读循环的 goroutine 上，
+	// 同步等一个响应会等来一个只有这条读循环才能送到的包 → 死锁。
+	globalNotif func(method string, params json.RawMessage)
 }
 
 // New 创建 manager（尚未拉起进程）。
@@ -284,10 +291,26 @@ func (m *Manager) Alive() bool {
 
 // ---- appserver.Handler 实现 ----
 
+// SetGlobalNotification 注册「没有 threadId 的通知」的接收方（网关装配时调用一次）。
+//
+// 这类通知（mcpServer/oauthLogin/completed、account/login/completed）不带 threadId，
+// 按 threadId 分派会被丢掉，但事件本身与任何会话都无关（比如 OAuth 授权完成）。
+func (m *Manager) SetGlobalNotification(fn func(method string, params json.RawMessage)) {
+	m.mu.Lock()
+	m.globalNotif = fn
+	m.mu.Unlock()
+}
+
 // OnNotification 把通知按 threadId 分派给对应 thread；没有对应 thread 的丢弃。
 func (m *Manager) OnNotification(method string, params json.RawMessage) {
 	tid := extractThreadID(params)
 	if tid == "" {
+		m.mu.Lock()
+		fn := m.globalNotif
+		m.mu.Unlock()
+		if fn != nil {
+			fn(method, params)
+		}
 		return
 	}
 	m.mu.Lock()

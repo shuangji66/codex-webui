@@ -108,6 +108,9 @@ type Server struct {
 	loginSem chan struct{}
 	// logins 是访问密码的登录失败限流（按来源 IP）。
 	logins *authz.LoginLimiter
+
+	// mcpOAuth 是一次进行中的远程 MCP 授权（临时端口 + 回调转发，见 mcp_api.go）。
+	mcpOAuth mcpOAuthState
 }
 
 // maxConcurrentLoginChecks 限制同时进行的 PBKDF2 密码校验数（进程级）。
@@ -164,6 +167,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/fs/mkdir", s.handleFSMkdir)
 	s.mux.HandleFunc("/api/attachments/upload", s.handleAttachmentUpload)
 	s.mux.HandleFunc("/api/skills", s.handleSkills)
+	s.mux.HandleFunc("/api/mcp", s.handleMCP)
+	s.mux.HandleFunc("/api/mcp/", s.handleMCPAction)
 	s.mux.HandleFunc("/api/dirs", s.handleListDirs)
 	s.mux.HandleFunc("/api/dirs/remove", s.handleRemoveDir)
 	s.mux.HandleFunc("/api/workspaces", s.handleWorkspaces)

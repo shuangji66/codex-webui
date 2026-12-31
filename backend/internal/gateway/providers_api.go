@@ -114,6 +114,14 @@ func (s *Server) handleProvidersAction(w http.ResponseWriter, r *http.Request) {
 //
 // 测试可以替换 Server.rpcOverride 注入内存响应（不需要真 codex 进程）。
 func (s *Server) callClient(method string, params any) (json.RawMessage, error) {
+	return s.callClientTimeout(method, params, 30*time.Second)
+}
+
+// callClientTimeout 与 callClient 一样，但可以指定超时。
+//
+// 给慢方法用（mcpServerStatus/list 会真的去连 MCP server：失败/挂起的 server 一次
+// 调用要试两次，默认 startup_timeout_sec=30 → 最长 60 秒，30 秒的默认超时会提前 502）。
+func (s *Server) callClientTimeout(method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	if s.rpcOverride != nil {
 		return s.rpcOverride(method, params)
 	}
@@ -121,7 +129,7 @@ func (s *Server) callClient(method string, params any) (json.RawMessage, error) 
 	if c == nil {
 		return nil, errAppServerDown
 	}
-	return c.Call(method, params, 30*time.Second)
+	return c.Call(method, params, timeout)
 }
 
 // writeClientErr 把 app-server 调用错误写成响应（未启动 503，其余 502）。

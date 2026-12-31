@@ -298,6 +298,8 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 		Version:       version,
 		Assets:        assets,
 	})
+	// 没有 threadId 的通知（MCP OAuth 授权完成等）转给网关处理——按 threadId 分派会丢掉它们。
+	mgr.SetGlobalNotification(srv.OnGlobalNotification)
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSig()

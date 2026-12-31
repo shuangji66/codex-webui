@@ -242,3 +242,74 @@ export interface RuntimeRegistrySnapshot {
   node_ready?: boolean;
   python_ready?: boolean;
 }
+
+// ---- MCP 服务器（「MCP 服务器」页，GET /api/mcp） ----
+
+/** 一条 MCP 服务配置（凭据已由后端掩码成 redacted；保存时原样回传表示沿用旧值）。 */
+export interface McpServer {
+  name: string;
+  enabled: boolean;
+  /** stdio | http */
+  type: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  envVars?: string[];
+  cwd?: string;
+  url?: string;
+  bearerTokenEnvVar?: string;
+  httpHeaders?: Record<string, string>;
+  envHttpHeaders?: Record<string, string>;
+  startupTimeoutSec?: number;
+  toolTimeoutSec?: number;
+  enabledTools?: string[];
+  disabledTools?: string[];
+}
+
+export interface McpOAuthInfo {
+  callbackUrl?: string;
+  callbackPort?: number;
+}
+
+/** `GET /api/mcp` 的返回。 */
+export interface McpListResponse {
+  /** 用户级（全局）服务：可增删改、可启停。 */
+  servers: McpServer[];
+  /** 项目级（<cwd>/.codex/config.toml）：只读展示。 */
+  project: McpServer[];
+  projectPath?: string;
+  /** 非空表示项目层存在但未被加载（项目未信任）。 */
+  projectDisabledReason?: string;
+  configPath?: string;
+  oauth?: McpOAuthInfo;
+}
+
+/** `POST /api/mcp/probe` 的返回（一次真实探测）。 */
+export interface McpProbe {
+  ok: boolean;
+  latency_ms: number;
+  error?: string;
+  runtime_status?: string;
+  auth_status?: string;
+  server_name?: string;
+  server_version?: string;
+  tools?: string[];
+  resources?: string[];
+  tools_error?: string;
+}
+
+/** 某个 thread 视角下单个服务的运行态（GET /api/mcp/status）。 */
+export interface McpRuntimeEntry {
+  runtimeStatus: string;
+  authStatus?: string;
+  tools?: string[];
+  toolsError?: string;
+}
+
+/** `GET /api/mcp/auth/status` 的返回（OAuth 轮询）。 */
+export interface McpAuthStatus {
+  pending: boolean;
+  success: boolean;
+  error?: string;
+  name?: string;
+}
