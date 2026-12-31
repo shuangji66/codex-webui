@@ -19,9 +19,11 @@ interface Props {
   /** 尺寸（px）。进度环默认 14，圆点默认 10。 */
   size?: number;
   className?: string;
+  /** 悬浮提示（侧栏会话行用得上）。 */
+  title?: string;
 }
 
-export function StateDot({ state, size, className = "" }: Props) {
+export function StateDot({ state, size, className = "", title }: Props) {
   if (state === "ongoing") {
     const n = size ?? 14;
     return (
@@ -33,6 +35,7 @@ export function StateDot({ state, size, className = "" }: Props) {
         viewBox="0 0 24 24"
         aria-hidden="true"
       >
+        {title && <title>{title}</title>}
         <g className="state-dot-spin">
           <circle className="state-dot-track" cx="12" cy="12" r="9.5" />
           <circle className="state-dot-arc" cx="12" cy="12" r="9.5" />
