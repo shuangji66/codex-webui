@@ -278,9 +278,9 @@ frontend/
       **stdout 只能放协议帧**，日志一律走 stderr；`initialize` 必须带 `instructions`
       （跨工具约定：什么时候用哪个工具、收尾要关浏览器、不要 pip install）；工具错误一律
       作为 `isError` 结果返回（不是 JSON-RPC error）。
-    - **浏览器无条件注册、Office 装好才注册**（引擎或 Python 库在磁盘上才写配置，都没装
-      就摘掉——否则每次会话握手超时）。运行时安装/删除后由 `runtimes_api.go` 的
-      `syncBuiltinMCP()` 与 `main.go` 的 `officeMgr.SetReadyHook` 触发同步。
+    - **两条都无条件注册**（运行时没装也写配置——工具自己会提示去「设置 → 运行时」装；
+      不要改回「装好才注册」：没装时那条服务就整个消失，模型连提示都看不到）。
+      只在 `main.go` 启动时调一次 `EnsureBuiltinMCP`，不需要运行时的安装/删除钩子。
     - **配置没变时不写**（避免每次启动都 reload + 广播）；**不动 `enabled`**（用户停用的
       状态要保持）；`env` 里写 `CODEXWEBUI_DATA_DIR`（子命令是独立进程，要据此找到
       `<dataDir>/runtime` 的 node / python / 字体）。
