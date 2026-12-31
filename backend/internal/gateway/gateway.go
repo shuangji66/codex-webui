@@ -65,6 +65,8 @@ type Server struct {
 	mux  *http.ServeMux
 	// rpcOverride 供单测替换 app-server 调用（nil 时走真实 Manager.Client）。
 	rpcOverride func(method string, params any) (json.RawMessage, error)
+	// builtinCatalogOverride 供单测替换 `codex debug models`（内置模型目录）。
+	builtinCatalogOverride func() ([]map[string]any, error)
 }
 
 // New 创建网关服务器。

@@ -1,10 +1,11 @@
-import type { ModelInfo, ProviderInfo } from "../transport/types";
+import type { ModelInfo, ProviderInfo, ProviderModel } from "../transport/types";
 
 // 每个提供商有哪些可选模型——「模型」页与输入框下拉共用这一份规则。
 //
-// codex 的 model/list 对任何 provider 都只返回内置 GPT 目录（0.180.0 实测），
-// 第三方提供商的模型 id 由用户手填，存在本应用 settings.json（ProviderModels）。
-// 所以：内置 openai（或未指定）→ 模型目录；自定义提供商 → 手填的 id 列表。
+// codex 的 model/list 只认内置模型目录（第三方模型靠本应用写 model_catalog_json 声明
+// 元数据，且用 visibility:"hide" 不混进 OpenAI 的可见目录）。所以：
+//   内置 openai（或未指定）→ model/list 的模型目录；
+//   自定义提供商 → settings.json 里的模型配置（ProviderModels）。
 export const OPENAI_PROVIDER_ID = "openai";
 
 export interface ModelOption {
@@ -25,7 +26,7 @@ export function resolveProviderId(providerId: string, defaultProviderId?: string
 }
 
 // modelsForProvider 返回某个提供商的可选模型。
-// 自定义提供商没填模型时返回空数组（调用方要提示「先去填模型 id」）。
+// 自定义提供商没配模型时返回空数组（调用方要提示「先去配模型」）。
 export function modelsForProvider(
   providerId: string,
   providers: ProviderInfo[] | undefined,
@@ -33,9 +34,48 @@ export function modelsForProvider(
 ): ModelOption[] {
   if (!isCatalogProvider(providerId)) {
     const p = providers?.find((x) => x.id === providerId);
-    return (p?.models ?? []).map((id) => ({ id, label: id }));
+    return (p?.models ?? []).map((m) => ({ id: m.id, label: m.displayName || m.id }));
   }
   return catalog
     .filter((m) => !m.hidden)
     .map((m) => ({ id: m.id, label: m.displayName || m.id, description: m.description }));
+}
+
+// 推理档位候选项（与 codex 内置目录里的档位同口径，外加 custom 兜底）。
+export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+// parseCapacity 解析上下文窗口输入：支持 128K / 1M（按 1000 进位）与纯数字。
+// 空白返回 undefined（不声明），非法返回 null。
+export function parseCapacity(text: string): number | undefined | null {
+  const t = text.trim();
+  if (!t) return undefined;
+  const m = /^(\d+(?:\.\d+)?)([km])?$/i.exec(t);
+  if (!m) return null;
+  const scale = m[2]?.toLowerCase() === "m" ? 1_000_000 : m[2]?.toLowerCase() === "k" ? 1_000 : 1;
+  return Math.round(Number(m[1]) * scale);
+}
+
+// formatCapacity 把 token 数写成最短的 K/M 形式（只在能精确还原时缩写）。
+export function formatCapacity(value: number | undefined): string {
+  if (!value || value <= 0) return "";
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value % 1_000 === 0) return `${value / 1_000}K`;
+  return String(value);
+}
+
+// normalizeModel 把模型配置补齐成稳定形状（去掉空 id，默认档位不在档位列表里时补进去）。
+export function normalizeModel(m: ProviderModel): ProviderModel | null {
+  const id = m.id.trim();
+  if (!id) return null;
+  const efforts = Array.from(new Set((m.reasoningEfforts ?? []).map((e) => e.trim()).filter(Boolean)));
+  const def = (m.defaultEffort ?? "").trim();
+  if (def && !efforts.includes(def)) efforts.push(def);
+  return {
+    id,
+    displayName: (m.displayName ?? "").trim() || undefined,
+    contextWindow: m.contextWindow && m.contextWindow > 0 ? Math.round(m.contextWindow) : undefined,
+    supportsImage: Boolean(m.supportsImage),
+    reasoningEfforts: efforts,
+    defaultEffort: def || undefined,
+  };
 }

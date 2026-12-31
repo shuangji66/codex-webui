@@ -15,9 +15,10 @@ import (
 // 职责划分：
 //   - 提供商本身住在 codex 的 config.toml（[model_providers.*]），读写都走 app-server 的
 //     modelProvider/* 协议方法，本包不解析 TOML；
-//   - 自定义提供商的「模型 id 列表」codex 不存——model/list 对任何 provider 都只返回内置 GPT
-//     目录（0.180.0 实测），第三方模型 id 只能由用户手填，存在本应用 settings.json 的
-//     ProviderModels 里，供「模型」页与输入框下拉使用；
+//   - 自定义提供商的模型配置（id / 显示名 / 上下文窗口 / 图片 / 推理档位）存在本应用
+//     settings.json 的 ProviderModels 里，并同步写进 codex 的 model_catalog_json
+//     （见 provider_catalog.go）：codex 的 model/list 只认内置目录，不写目录第三方模型会走
+//     兜底元数据（丢推理档位 + 发 20KB 兜底 system prompt）；
 //   - API 密钥写进 config.toml 的 experimental_bearer_token（codex 自己落盘，权限 0600）。
 //     不走 env_key：env_key 需要 webui 把密钥注入 app-server 子进程环境，改一次得重启进程；
 //     而且同一 provider 同时有 env_key 与 bearer token 时 env_key 优先（实测 0.180.0），
@@ -39,8 +40,8 @@ type providerView struct {
 	// none（无鉴权）/ environmentVariable（env_key）/ externallyConfigured（config 里写了密钥或外部认证）。
 	AuthMode string `json:"authMode,omitempty"`
 	EnvKey   string `json:"envKey,omitempty"`
-	// Models 是自定义提供商的可选模型 id（openai 为空：模型来自 model/list 目录）。
-	Models []string `json:"models,omitempty"`
+	// Models 是自定义提供商的模型配置（openai 为空：模型来自 model/list 目录）。
+	Models []settings.ProviderModel `json:"models,omitempty"`
 }
 
 // codexProviderList 是 modelProvider/list 响应里本包用得到的部分。
@@ -86,7 +87,8 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleProvidersAction 是 /api/providers/<action>：default（设默认）、models（存自定义模型列表）。
+// handleProvidersAction 是 /api/providers/<action>：default（设默认）、models（存模型配置）、
+// fetch-models（向端点拉模型列表）。
 func (s *Server) handleProvidersAction(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权"})
@@ -101,6 +103,8 @@ func (s *Server) handleProvidersAction(w http.ResponseWriter, r *http.Request) {
 		s.setDefaultProvider(w, r)
 	case "models":
 		s.saveProviderModels(w, r)
+	case "fetch-models":
+		s.handleFetchModels(w, r)
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未知操作"})
 	}
@@ -190,8 +194,8 @@ type providerWriteBody struct {
 	// APIKey 为空表示不改已保存的密钥；ClearKey=true 表示删掉已保存的密钥。
 	APIKey   string `json:"apiKey"`
 	ClearKey bool   `json:"clearKey"`
-	// Models 为 nil 表示不改模型列表。
-	Models []string `json:"models"`
+	// Models 为 nil 表示不改模型配置。
+	Models []settings.ProviderModel `json:"models"`
 }
 
 func (s *Server) writeProvider(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +319,12 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	// 删掉的提供商的模型要从 codex 模型目录里一起移除（目录里残留条目会让
+	// "Model metadata not found" 警告消失得莫名其妙——它们已经没有任何 provider 会用到）。
+	if err := s.syncModelCatalog(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -335,8 +345,8 @@ func (s *Server) setDefaultProvider(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) saveProviderModels(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProviderID string   `json:"providerId"`
-		Models     []string `json:"models"`
+		ProviderID string                   `json:"providerId"`
+		Models     []settings.ProviderModel `json:"models"`
 	}
 	if err := readJSON(r, &body); err != nil || strings.TrimSpace(body.ProviderID) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "providerId 不能为空"})
@@ -354,36 +364,74 @@ func (s *Server) saveProviderModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) saveModels(providerID string, models []string) error {
-	return s.deps.Settings.Update(func(st *settings.Settings) {
+func (s *Server) saveModels(providerID string, models []settings.ProviderModel) error {
+	if err := s.deps.Settings.Update(func(st *settings.Settings) {
 		setProviderModels(st, providerID, models)
-	})
+	}); err != nil {
+		return err
+	}
+	// 模型配置变了就同步 codex 的模型目录（失败不回滚 settings：目录只是元数据，
+	// 下次写任意模型 / 重启时还会重建）。
+	return s.syncModelCatalog()
 }
 
-// normalizeModelIDs 去空白、去空串、去重（保持输入顺序）。
-func normalizeModelIDs(in []string) []string {
-	out := make([]string, 0, len(in))
+// normalizeModels 去空白、去重（保持输入顺序），并丢弃没有 id 的条目。
+func normalizeModels(in []settings.ProviderModel) []settings.ProviderModel {
+	out := make([]settings.ProviderModel, 0, len(in))
 	seen := make(map[string]bool, len(in))
 	for _, m := range in {
-		m = strings.TrimSpace(m)
-		if m == "" || seen[m] {
+		m.ID = strings.TrimSpace(m.ID)
+		if m.ID == "" || seen[m.ID] {
 			continue
 		}
-		seen[m] = true
+		seen[m.ID] = true
+		m.DisplayName = strings.TrimSpace(m.DisplayName)
+		m.DefaultEffort = strings.TrimSpace(m.DefaultEffort)
+		m.ReasoningEfforts = normalizeEfforts(m.ReasoningEfforts)
+		if m.ContextWindow < 0 {
+			m.ContextWindow = 0
+		}
+		if m.DefaultEffort != "" && !containsString(m.ReasoningEfforts, m.DefaultEffort) {
+			// 默认档位必须在声明档位里，否则目录里自相矛盾（codex 会按它发 reasoning.effort）。
+			m.ReasoningEfforts = append(m.ReasoningEfforts, m.DefaultEffort)
+		}
 		out = append(out, m)
 	}
 	return out
 }
 
-// setProviderModels 把模型列表写进 Settings.ProviderModels；空列表删键。
-func setProviderModels(st *settings.Settings, providerID string, models []string) {
-	ids := normalizeModelIDs(models)
-	if len(ids) == 0 {
+func normalizeEfforts(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, e := range in {
+		e = strings.TrimSpace(e)
+		if e == "" || seen[e] {
+			continue
+		}
+		seen[e] = true
+		out = append(out, e)
+	}
+	return out
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// setProviderModels 把模型配置写进 Settings.ProviderModels；空列表删键。
+func setProviderModels(st *settings.Settings, providerID string, models []settings.ProviderModel) {
+	models = normalizeModels(models)
+	if len(models) == 0 {
 		delete(st.ProviderModels, providerID)
 		return
 	}
 	if st.ProviderModels == nil {
-		st.ProviderModels = map[string][]string{}
+		st.ProviderModels = map[string][]settings.ProviderModel{}
 	}
-	st.ProviderModels[providerID] = ids
+	st.ProviderModels[providerID] = models
 }

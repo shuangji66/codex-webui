@@ -130,6 +130,23 @@ export interface ModelInfo {
   inputModalities?: string[];
 }
 
+// ProviderModel 是自定义提供商下一个模型的配置（对应 settings.json 的 ProviderModels）。
+export interface ProviderModel {
+  id: string;
+  displayName?: string;
+  contextWindow?: number;
+  supportsImage?: boolean;
+  reasoningEfforts?: string[];
+  defaultEffort?: string;
+}
+
+// FetchedModel 是从提供商端点拉回来的模型（GET {base}/models）。
+export interface FetchedModel {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+}
+
 export interface ProviderInfo {
   id: string;
   name?: string;
@@ -138,8 +155,8 @@ export interface ProviderInfo {
   // authMode：none / environmentVariable（env_key）/ externallyConfigured（config 里存了密钥）。
   authMode?: string;
   envKey?: string;
-  // models 是自定义提供商手填的模型 id（openai 为空：模型来自 model/list 目录）。
-  models?: string[];
+  // models 是自定义提供商的模型配置（openai 为空：模型来自 model/list 目录）。
+  models?: ProviderModel[];
 }
 
 export interface ProviderListResponse {

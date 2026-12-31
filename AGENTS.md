@@ -103,10 +103,19 @@ frontend/
     **根目录 `/` 一律不采用**：飞牛启动器拉起进程时 cwd 就是 `/`，拿它当工作区等于把整个文件系统交给 codex；
     `workspace.Open` 播种时跳过 `/`，`normalize` 会清掉旧版本写进 `workspaces.json` 的 `/` 条目（并落盘），
     前端 `pickUsableCwd` 同样跳过 `/`（旧版本把它存进过 localStorage）。
-16. **第三方模型的三个协议事实**（0.180.0 实测，改「模型」页时别改回去）：
-    - `model/list` 对**任何** provider 都只返回内置 GPT 目录，不拉网关的 `/models`；`model_catalog_url`
-      也要 codex 自己的 catalog JSON schema（`supported_reasoning_levels`/`shell_type`/…），OpenAI 格式直接解码失败。
-      → 第三方模型 id 只能手填，存 `settings.json` 的 `ProviderModels`，不存 config.toml。
+16. **第三方模型的协议事实**（0.180.0 实测，改「模型」页时别改回去）：
+    - `model/list` 只认内置目录，不拉网关的 `/models`；但第三方模型的元数据可以写进
+      **`model_catalog_json`**（全局配置，路径指向一个 `{models:[...]}` 文件）：条目带
+      `context_window` / `input_modalities` / `supported_reasoning_levels` / `default_reasoning_level`
+      就对 turn 生效（推理档位会透传、不再发 20KB 兜底 system prompt）。目录文件按请求读取，
+      写文件后新 turn 立即生效（不必重启）；但 `model/list` 有内存缓存，重启前不会刷新。
+      条目必填字段：`supported_reasoning_levels`/`shell_type`/`visibility`/`supported_in_api`/
+      `priority`/`support_verbosity`/`truncation_policy`/`experimental_supported_tools`。
+    - **`model_catalog_json` 是全局的**：设了它内置 GPT 目录会被整个替换掉 → 本应用写的是
+      「`codex debug models` 现取的内置目录 + 自定义模型」合并文件，自定义条目用
+      `visibility:"hide"`（元数据生效但不混进 OpenAI 的可见列表）；没有自定义模型时清掉该配置。
+    - `model_catalog_url`（按 provider）也能用，但只在**配置变更 + 新进程**时生效，
+      运行期写入不刷新（实测），所以不用它。
     - `modelProvider/config/write` 传**不存在的** `providerId` 报 `Unknown provider ID.`（不是新建）；
       不传 `providerId` 才按名称推导 id 新建（重名自动追加 `-2`）。
     - provider 是 **thread 级且不可变**：`thread/resume` 换 provider 报
@@ -116,6 +125,8 @@ frontend/
       `Model provider ... not found` → 删除默认提供商必须顺手 `default/set` 回 `openai`。
     - 密钥写 `experimental_bearer_token`（codex 自己落盘，0600），不用 `env_key`：后者要注入子进程环境且
       **同时存在时 env_key 优先**（界面填的密钥会静默失效），所以写密钥时顺手清掉 `env_key`。
+    - 「获取可用模型」是本应用的能力（`GET {base}/models`，OpenAI 兼容格式）：`/models` 404 时回落
+      `/v1/models`；base 不带 `/v1` 时（DeepSeek 官方文档写 `https://api.deepseek.com`）两个都要试。
 
 ## 4. 飞牛与双通道约定
 

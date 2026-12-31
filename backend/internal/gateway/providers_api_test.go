@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,12 +25,13 @@ import (
 type fakeCodexProviders struct {
 	mu    sync.Mutex
 	props map[string]map[string]any // provider id → config.toml 字段
+	top   map[string]any            // 顶层配置（model_catalog_json 等）
 	def   string
 	calls []string
 }
 
 func newFakeCodexProviders() *fakeCodexProviders {
-	return &fakeCodexProviders{props: map[string]map[string]any{}, def: "openai"}
+	return &fakeCodexProviders{props: map[string]map[string]any{}, top: map[string]any{}, def: "openai"}
 }
 
 func (f *fakeCodexProviders) idFromName(name string) string {
@@ -114,8 +117,17 @@ func (f *fakeCodexProviders) call(method string, params any) (json.RawMessage, e
 
 	case "config/value/write":
 		keyPath, _ := p["keyPath"].(string)
+		// 顶层配置（model_catalog_json 等）：直接记下来，测试按 keyPath 断言。
+		if !strings.HasPrefix(keyPath, "model_providers.") {
+			if p["value"] == nil {
+				delete(f.top, keyPath)
+			} else {
+				f.top[keyPath] = p["value"]
+			}
+			return mustJSON(map[string]any{"status": "ok"}), nil
+		}
 		parts := strings.SplitN(keyPath, ".", 3)
-		if len(parts) < 2 || parts[0] != "model_providers" {
+		if len(parts) < 2 {
 			return nil, fmt.Errorf("unexpected keyPath: %s", keyPath)
 		}
 		// keyPath 只有两段（model_providers.<id>）= 删整个提供商。
@@ -156,8 +168,14 @@ func newProviderTestServer(t *testing.T) (*Server, *fakeCodexProviders) {
 	}
 	s := newTestServer(t)
 	s.deps.Settings = st
+	s.deps.DataDir = dir
 	fake := newFakeCodexProviders()
 	s.rpcOverride = fake.call
+	// syncModelCatalog 会调 `codex debug models` 取内置目录：测试里替换成固定假目录。
+	s.deps.CodexBinary = func() string { return "/fake/codex" }
+	s.builtinCatalogOverride = func() ([]map[string]any, error) {
+		return []map[string]any{{"slug": "gpt-builtin", "display_name": "GPT Builtin"}}, nil
+	}
 	return s, fake
 }
 
@@ -191,7 +209,7 @@ func TestProviderCreateStoresKeyInConfigAndModelsInSettings(t *testing.T) {
 	if resp.Provider.ID != "deepseek" || resp.Provider.AuthMode != "externallyConfigured" {
 		t.Fatalf("提供商视图不对: %+v", resp.Provider)
 	}
-	if got := strings.Join(resp.Provider.Models, ","); got != "deepseek-chat,qwen-max" {
+	if got := modelIDs(resp.Provider.Models); got != "deepseek-chat,qwen-max" {
 		t.Fatalf("模型 id 应去重去空白，实际 %q", got)
 	}
 	// 密钥写进 config.toml（bearer token），不是 env_key。
@@ -263,7 +281,7 @@ func TestProviderDeleteResetsDefaultToOpenAI(t *testing.T) {
 	fake.def = "gw"
 	// 顺便挂一份模型列表，删除时要一起清掉。
 	if err := s.deps.Settings.Update(func(st *settings.Settings) {
-		st.ProviderModels = map[string][]string{"gw": {"m1"}}
+		st.ProviderModels = map[string][]settings.ProviderModel{"gw": {{ID: "m1"}}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +319,7 @@ func TestProviderSetDefaultAndModels(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("存模型失败: %d %s", rec.Code, rec.Body.String())
 	}
-	if got := strings.Join(s.deps.Settings.Get().ProviderModels["gw"], ","); got != "m1,m2" {
+	if got := modelIDs(s.deps.Settings.Get().ProviderModels["gw"]); got != "m1,m2" {
 		t.Fatalf("模型列表不对: %q", got)
 	}
 	// 清空模型 → 删键。
@@ -318,7 +336,10 @@ func TestProviderListHidesModelsForOpenAI(t *testing.T) {
 	s, fake := newProviderTestServer(t)
 	fake.props["gw"] = map[string]any{"name": "GW", "base_url": "https://x/v1"}
 	if err := s.deps.Settings.Update(func(st *settings.Settings) {
-		st.ProviderModels = map[string][]string{"gw": {"m1"}, "openai": {"should-be-ignored"}}
+		st.ProviderModels = map[string][]settings.ProviderModel{
+			"gw":     {{ID: "m1"}},
+			"openai": {{ID: "should-be-ignored"}},
+		}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -384,5 +405,160 @@ func TestConversationProviderLockedAfterThreadStart(t *testing.T) {
 	rec = doReq(t, s, http.MethodPost, "/api/conversation/"+created.Data.ID+"/settings", `{"modelProvider":"gw3"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("已建 thread 换提供商应被拒: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// modelIDs 把模型配置拼成 "a,b" 便于断言。
+func modelIDs(list []settings.ProviderModel) string {
+	ids := make([]string, 0, len(list))
+	for _, m := range list {
+		ids = append(ids, m.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// ---- 模型目录（model_catalog_json）与拉取模型 ----
+
+func TestModelCatalogMergesBuiltinsAndCustomModels(t *testing.T) {
+	s, fake := newProviderTestServer(t)
+	rec := doReq(t, s, http.MethodPost, "/api/providers",
+		`{"name":"DeepSeek","baseUrl":"https://api.deepseek.com/v1","models":[
+			{"id":"deepseek-chat","displayName":"DeepSeek Chat","contextWindow":128000,
+			 "supportsImage":true,"reasoningEfforts":["low","high"],"defaultEffort":"high"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("创建失败: %d %s", rec.Code, rec.Body.String())
+	}
+	path, _ := fake.top["model_catalog_json"].(string)
+	if path == "" {
+		t.Fatal("应写入 model_catalog_json")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("目录文件没写出来: %v", err)
+	}
+	var cat struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal(b, &cat); err != nil {
+		t.Fatal(err)
+	}
+	if len(cat.Models) != 2 {
+		t.Fatalf("应是内置 + 自定义两条，实际 %d: %s", len(cat.Models), b)
+	}
+	builtin, custom := cat.Models[0], cat.Models[1]
+	if builtin["slug"] != "gpt-builtin" {
+		t.Fatalf("内置模型应排在前面（保持默认项不变）: %v", builtin["slug"])
+	}
+	if custom["slug"] != "deepseek-chat" || custom["visibility"] != "hide" {
+		t.Fatalf("自定义条目不对: %+v", custom)
+	}
+	if custom["context_window"] != float64(128000) || custom["default_reasoning_level"] != "high" {
+		t.Fatalf("上下文窗口 / 默认档位没写进去: %+v", custom)
+	}
+	if mods, _ := custom["input_modalities"].([]any); len(mods) != 2 || mods[1] != "image" {
+		t.Fatalf("图片输入没声明: %+v", custom["input_modalities"])
+	}
+	if levels, _ := custom["supported_reasoning_levels"].([]any); len(levels) != 2 {
+		t.Fatalf("推理档位没声明: %+v", custom["supported_reasoning_levels"])
+	}
+}
+
+func TestModelCatalogClearedWhenNoCustomModels(t *testing.T) {
+	s, fake := newProviderTestServer(t)
+	if err := s.deps.Settings.Update(func(st *settings.Settings) {
+		st.ProviderModels = map[string][]settings.ProviderModel{"gw": {{ID: "m1"}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncModelCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fake.top["model_catalog_json"]; !ok {
+		t.Fatal("有自定义模型时应写 model_catalog_json")
+	}
+	// 清空模型列表 → 目录引用要撤掉。
+	if err := s.saveModels("gw", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fake.top["model_catalog_json"]; ok {
+		t.Fatalf("没有自定义模型时应清掉 model_catalog_json: %v", fake.top)
+	}
+}
+
+func TestNormalizeModelsDedupesAndSyncsDefaultEffort(t *testing.T) {
+	got := normalizeModels([]settings.ProviderModel{
+		{ID: " m1 ", ReasoningEfforts: []string{"low", " low "}, DefaultEffort: "high"},
+		{ID: ""},
+		{ID: "m1", DisplayName: "dup"},
+	})
+	if len(got) != 1 {
+		t.Fatalf("应去重去空: %+v", got)
+	}
+	if got[0].ID != "m1" {
+		t.Fatalf("id 应去空白: %q", got[0].ID)
+	}
+	if len(got[0].ReasoningEfforts) != 2 || got[0].ReasoningEfforts[1] != "high" {
+		t.Fatalf("默认档位应补进档位列表: %+v", got[0].ReasoningEfforts)
+	}
+}
+
+func TestParseModelListingVariants(t *testing.T) {
+	openai := []byte(`{"data":[{"id":"b-model","context_length":32000},{"id":"a-model","name":"A"}]}`)
+	got, err := parseModelListing(openai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "a-model" || got[1].ContextWindow != 32000 {
+		t.Fatalf("OpenAI 风格解析不对（应按 id 排序）: %+v", got)
+	}
+	bare := []byte(`[{"slug":"only"}]`)
+	got, err = parseModelListing(bare)
+	if err != nil || len(got) != 1 || got[0].ID != "only" {
+		t.Fatalf("裸数组 / slug 字段应兼容: %+v err=%v", got, err)
+	}
+	if _, err := parseModelListing([]byte(`not json`)); err == nil {
+		t.Fatal("非法 JSON 应报错")
+	}
+}
+
+func TestFetchModelsHitsBaseThenV1(t *testing.T) {
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		if r.URL.Path == "/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	}))
+	defer srv.Close()
+	models, endpoint, err := fetchProviderModels(context.Background(), srv.URL, "sk-test")
+	if err != nil {
+		t.Fatalf("拉取失败: %v", err)
+	}
+	if len(models) != 1 || models[0].ID != "m1" {
+		t.Fatalf("模型列表不对: %+v", models)
+	}
+	if endpoint != srv.URL+"/v1/models" {
+		t.Fatalf("应在 /models 404 后回落到 /v1/models，实际 %s", endpoint)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("应请求两次: %v", hits)
+	}
+}
+
+func TestFetchModelsEndpointReportsStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"bad key"}`))
+	}))
+	defer srv.Close()
+	_, _, err := fetchProviderModels(context.Background(), srv.URL, "sk-x")
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("401 应带状态码报出: %v", err)
 	}
 }

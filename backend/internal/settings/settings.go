@@ -30,10 +30,36 @@ type Settings struct {
 	AccessPasswordSalt string `json:"accessPasswordSalt,omitempty"`
 	// AllowedRoots 是允许访问的目录围栏（空 = 不限制，本机自托管默认不限制）。
 	AllowedRoots []string `json:"allowedRoots,omitempty"`
-	// ProviderModels 是自定义模型提供商（config.toml 的 [model_providers.*]）的模型 id 列表。
-	// codex 的 model/list 对第三方提供商也只返回内置 GPT 目录（0.180.0 实测），第三方模型
-	// 只能手填 id，存在这里供「模型」页与输入框下拉使用；键是 provider id。
-	ProviderModels map[string][]string `json:"providerModels,omitempty"`
+	// ProviderModels 是自定义模型提供商（config.toml 的 [model_providers.*]）下的模型配置。
+	// codex 的 model/list 只认内置目录，第三方模型要靠本应用写 model_catalog_json 声明元数据
+	// （上下文窗口 / 图片输入 / 推理档位），所以这里存完整配置而不是只有 id；键是 provider id。
+	ProviderModels map[string][]ProviderModel `json:"providerModels,omitempty"`
+}
+
+// ProviderModel 是自定义提供商下一个模型的配置（「模型」页的模型行）。
+type ProviderModel struct {
+	ID               string   `json:"id"`
+	DisplayName      string   `json:"displayName,omitempty"`
+	ContextWindow    int      `json:"contextWindow,omitempty"`
+	SupportsImage    bool     `json:"supportsImage,omitempty"`
+	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
+	DefaultEffort    string   `json:"defaultEffort,omitempty"`
+}
+
+// UnmarshalJSON 兼容旧格式：以前 ProviderModels 存的是纯字符串 id 数组。
+func (m *ProviderModel) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*m = ProviderModel{ID: s}
+		return nil
+	}
+	type plain ProviderModel
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*m = ProviderModel(p)
+	return nil
 }
 
 // Store 是 settings.json 的读写包装。

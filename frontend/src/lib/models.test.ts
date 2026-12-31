@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isCatalogProvider, modelsForProvider, resolveProviderId } from "./models";
+import {
+  formatCapacity,
+  isCatalogProvider,
+  modelsForProvider,
+  normalizeModel,
+  parseCapacity,
+  resolveProviderId,
+} from "./models";
 import type { ModelInfo, ProviderInfo } from "../transport/types";
 
 const catalog: ModelInfo[] = [
@@ -10,7 +17,7 @@ const catalog: ModelInfo[] = [
 
 const providers: ProviderInfo[] = [
   { id: "openai", name: "OpenAI", canEdit: false },
-  { id: "gw", name: "GW", canEdit: true, models: ["deepseek-chat", "qwen-max"] },
+  { id: "gw", name: "GW", canEdit: true, models: [{ id: "deepseek-chat" }, { id: "qwen-max" }] },
   { id: "empty", name: "Empty", canEdit: true },
 ];
 
@@ -49,5 +56,31 @@ describe("modelsForProvider", () => {
 
   it("未知 provider 返回空数组", () => {
     expect(modelsForProvider("nope", providers, catalog)).toEqual([]);
+  });
+});
+
+describe("parseCapacity / formatCapacity", () => {
+  it("支持 128K / 1M 与纯数字；空白表示不声明，非法返回 null", () => {
+    expect(parseCapacity("128K")).toBe(128000);
+    expect(parseCapacity("1M")).toBe(1000000);
+    expect(parseCapacity("262144")).toBe(262144);
+    expect(parseCapacity("")).toBeUndefined();
+    expect(parseCapacity("abc")).toBeNull();
+  });
+
+  it("只在能精确还原时缩写", () => {
+    expect(formatCapacity(128000)).toBe("128K");
+    expect(formatCapacity(1000000)).toBe("1M");
+    expect(formatCapacity(262144)).toBe("262144");
+    expect(formatCapacity(undefined)).toBe("");
+  });
+});
+
+describe("normalizeModel", () => {
+  it("去空白、默认档位不在档位列表里时补进去", () => {
+    const m = normalizeModel({ id: " m1 ", reasoningEfforts: ["low", " low "], defaultEffort: "high" });
+    expect(m?.id).toBe("m1");
+    expect(m?.reasoningEfforts).toEqual(["low", "high"]);
+    expect(normalizeModel({ id: "  " })).toBeNull();
   });
 });
