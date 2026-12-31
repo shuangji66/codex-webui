@@ -125,6 +125,57 @@ func WithProxy(env []string, proxy, mirror string) []string {
 	return out
 }
 
+// PrependPath 把 dirs 按顺序插到 env 里 PATH 的最前面（已存在的同名目录不重复加）。
+//
+// 用于把「设置 → 运行时」里托管的运行时（Node.js、Python venv、可选 CLI）放进
+// codex 子进程的 PATH：模型在 shell 工具里敲 `node` / `python3` 时要解析到托管
+// 那份，而不是系统 PATH 里版本不可控的那份（Debian 12 的 python3 还是
+// EXTERNALLY-MANAGED，pip 装不了东西）。
+//
+// **顺序有意义**：托管目录必须排在系统目录前面。目录列表为空时原样返回。
+// 每次拉起 app-server 现算（装配层把它接进 EnvProvider）：设置页装完运行时后
+// 重启 app-server 即可生效。
+func PrependPath(env []string, dirs ...string) []string {
+	var want []string
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		want = append(want, d)
+	}
+	if len(want) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	found := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") && !found {
+			found = true
+			cur := kv[len("PATH="):]
+			parts := make([]string, 0, len(want)+1)
+			parts = append(parts, want...)
+			// 原有条目里已经在前面出现过的不再重复。
+			for _, p := range strings.Split(cur, string(os.PathListSeparator)) {
+				if p == "" || seen[p] {
+					continue
+				}
+				seen[p] = true
+				parts = append(parts, p)
+			}
+			out = append(out, "PATH="+strings.Join(parts, string(os.PathListSeparator)))
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !found {
+		out = append(out, "PATH="+strings.Join(want, string(os.PathListSeparator)))
+	}
+	return out
+}
+
 func filterEnv(env []string, keys ...string) []string {
 	skip := make(map[string]bool, len(keys))
 	for _, k := range keys {

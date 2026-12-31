@@ -204,6 +204,25 @@ frontend/
     - 拼子进程 PATH 一律用 `envpath.Effective()`，不要裸 `os.Getenv("PATH")`：
       `codexenv.ChildEnv` 曾拼出 `/opt/codex/bin:`，`/usr/bin` 整个丢掉。
     回归测试：`envpath_test.go`、`codexenv/env_test.go`、`gitctl/proxy_test.go`、`terminal/terminal_test.go`。
+24. **「设置 → 运行时」托管 11 项（不含沙箱、不做自定义）**：node 24.x / python 3.14.x / libs /
+    browser / office / fonts / gh / glab / lark-cli / dws / wecom-cli，门面在
+    `internal/runtimereg` + `gateway/runtimes_api.go`（`GET /api/runtimes/registry`、
+    `POST /api/runtimes/builtin/{action}`、`DELETE /api/runtimes/builtin?id=`）。
+    - **不托管 bubblewrap**：codex 自己的沙箱用它 vendor 树里自带的 bwrap（`codexbin` 整棵 vendor
+      一起下发），面板不再装第二份；
+    - **Python venv 的 bin 不能经软链进 PATH**：CPython 靠 `sys.executable` 向上找 `pyvenv.cfg`
+      判定自己在不在 venv 里，经软链启动会退回基础解释器（`import docx` 报 ModuleNotFoundError，
+      实测）。所以 node / 可选 CLI 走**稳定 bin 目录**（`<dataDir>/runtime/bin`，`internal/runtimepath`
+      维护软链，装删后由 gateway 重刷——PATH 是 app-server 启动参数，带版本号的目录换了就得重启
+      进程打断会话），Python 那条 `runtimeMgr.PythonPathDir()` **原样**进 PATH（venv 路径
+      `python/office-venv` 固定，升级 Python 只换里面的符号链接）；
+    - `PATH` 注入在 `main.go` 的 `EnvProvider`（`codexenv.PrependPath`），不在任何子进程 `cmd.Env`
+      里拼（坑 23）；
+    - 代理（`SetProxySource`）要接到五个运行时包上，否则下载不走「设置 → 加速」；
+    - 版本线：`NodeVersion = "24.24.0"` / `NodeSeries = "24"` / `PythonVersion = "3.14.11"` /
+      `PythonSeries = "3.14"`；改版本要同步 `nodeSHA256` 摘要表（`runtimebin_test.go` 钉住）。
+    回归测试：`runtimebin/runtimebin_test.go`、`runtimepath/runtimepath_test.go`、
+    `gateway/runtimes_api_test.go`、`frontend/.../RuntimesSettings.test.tsx`。
 
 ## 4. 飞牛与双通道约定
 

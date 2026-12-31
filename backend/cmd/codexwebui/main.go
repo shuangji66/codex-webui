@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"codexwebui/backend/internal/authz"
+	"codexwebui/backend/internal/browserbin"
+	"codexwebui/backend/internal/clitool"
 	"codexwebui/backend/internal/codexbin"
 	"codexwebui/backend/internal/codexenv"
 	"codexwebui/backend/internal/conversation"
@@ -32,6 +34,9 @@ import (
 	"codexwebui/backend/internal/history"
 	"codexwebui/backend/internal/hub"
 	"codexwebui/backend/internal/manager"
+	"codexwebui/backend/internal/officebin"
+	"codexwebui/backend/internal/officefonts"
+	"codexwebui/backend/internal/runtimebin"
 	"codexwebui/backend/internal/settings"
 	"codexwebui/backend/internal/terminal"
 	"codexwebui/backend/internal/trimapi"
@@ -137,6 +142,58 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 	codexbin.SetProxySource(proxyNow)
 	gitctl.SetProxySource(proxyNow)
 	gateway.SetProxySource(proxyNow)
+	// 托管运行时的下载同样走面板自己的出站请求（「设置 → 加速」的代理）。
+	runtimebin.SetProxySource(proxyNow)
+	browserbin.SetProxySource(proxyNow)
+	officebin.SetProxySource(proxyNow)
+	officefonts.SetProxySource(proxyNow)
+	clitool.SetProxySource(proxyNow)
+
+	// 「设置 → 运行时」的托管运行时：语言运行时（Node.js + Python + Python 库）、
+	// 内置浏览器、Office 引擎与中文字体、可选 CLI（gh / glab / lark-cli / dws / wecom-cli）。
+	// 全部落在数据目录下，可整目录删除重装；不进系统 PATH，靠 EnvProvider 注入。
+	// **不托管命令沙箱依赖**：codex 自己的沙箱用它 vendor 树里自带的 bwrap。
+	runtimeDir := filepath.Join(dataDir, "runtime")
+	// PATH 里注入的稳定命令目录（软链到当前生效版本的 node / python / CLI）。
+	runtimeBinDir := filepath.Join(runtimeDir, "bin")
+	runtimeMgr, err := runtimebin.Open(runtimeDir)
+	if err != nil {
+		return fmt.Errorf("初始化托管运行时失败: %w", err)
+	}
+	// Python 库（docx / xlsx / pptx）的版本表由 officebin 定，runtimebin 只负责装。
+	pkgs := officebin.PyPkgs()
+	rp := make([]runtimebin.PyPkg, 0, len(pkgs))
+	for _, p := range pkgs {
+		rp = append(rp, runtimebin.PyPkg{Name: p.Name, Version: p.Version})
+	}
+	runtimeMgr.SetPyPackages(rp)
+
+	browserMgr, err := browserbin.Open(filepath.Join(runtimeDir, "browser"))
+	if err != nil {
+		return fmt.Errorf("初始化内置浏览器运行时失败: %w", err)
+	}
+	officeMgr, err := officebin.Open(filepath.Join(runtimeDir, "office"))
+	if err != nil {
+		return fmt.Errorf("初始化 Office 引擎运行时失败: %w", err)
+	}
+	fontsMgr, err := officefonts.Open(filepath.Join(runtimeDir, "office"))
+	if err != nil {
+		return fmt.Errorf("初始化中文字体运行时失败: %w", err)
+	}
+	// 依赖方向：browserbin / officebin 需要 node（与 Python venv）的路径；
+	// officebin 需要字体管理器。两者都用接口注入，包之间不互相 import。
+	browserMgr.SetRuntimes(runtimeMgr)
+	officeMgr.SetRuntimes(runtimeAdapter{runtimeMgr})
+	officeMgr.SetFonts(fontsMgr)
+	// 自检必须在 SetRuntimes / SetFonts 都接上之后再做（见 officebin.Warmup 的注释）。
+	officeMgr.Warmup()
+
+	// 可选 CLI：gh / glab / lark-cli / dws / wecom-cli，各自独立目录。
+	ghToolMgr := clitool.New(clitool.ToolGH, filepath.Join(dataDir, "clitool", "gh"))
+	glabToolMgr := clitool.New(clitool.ToolGlab, filepath.Join(dataDir, "clitool", "glab"))
+	larkCLIMgr := clitool.New(clitool.ToolLark, filepath.Join(dataDir, "clitool", "lark-cli"))
+	dwsCLIMgr := clitool.New(clitool.ToolDWS, filepath.Join(dataDir, "clitool", "dws"))
+	wecomCLIMgr := clitool.New(clitool.ToolWeCom, filepath.Join(dataDir, "clitool", "wecom-cli"))
 
 	h := hub.New()
 	resolveEnv := func() []string {
@@ -154,6 +211,18 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 			}
 			env = append(out, "HOME="+dataDir)
 		}
+		// 托管运行时的命令插到 PATH 最前：模型在 shell 工具里敲 `node` / `python3`
+		// 要解析到托管那份（系统的 python3 在 Debian 12 上是 EXTERNALLY-MANAGED）。
+		//
+		//   - node 与可选 CLI 走**稳定 bin 目录**（runtimeBinDir 里的软链由 gateway
+		//     在装/删运行时后重刷，见 internal/runtimepath）：放稳定目录而不是带版本号
+		//     的真实目录，是因为 PATH 是进程启动参数——版本目录换了就得重启 app-server
+		//     （会打断正在跑的会话）。
+		//   - Python 的 venv bin **原样**放进 PATH（不经软链）：CPython 靠
+		//     sys.executable 向上找 pyvenv.cfg 判定自己是不是在 venv 里，经软链启动会
+		//     退回基础解释器（`import docx` 报 ModuleNotFoundError，实测）。venv 路径
+		//     `python/office-venv` 是固定的，升级 Python 只换里面的符号链接。
+		env = codexenv.PrependPath(env, runtimeBinDir, runtimeMgr.PythonPathDir())
 		// 代理与 npm 镜像源（也是进程启动参数，见 codexenv.WithProxy）。
 		return codexenv.WithProxy(env, cur.ProxyURL, cur.NpmMirrorValue())
 	}
@@ -217,6 +286,15 @@ func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
 		TrimApp:       appName,
 		CodexBin:      cm,
 		CodexBinary:   resolveBin,
+		Runtimes:      runtimeMgr,
+		Browser:       browserMgr,
+		Office:        officeMgr,
+		GH:            ghToolMgr,
+		Glab:          glabToolMgr,
+		LarkCLI:       larkCLIMgr,
+		DWS:           dwsCLIMgr,
+		WeComCLI:      wecomCLIMgr,
+		RuntimeBinDir: runtimeBinDir,
 		Version:       version,
 		Assets:        assets,
 	})
@@ -470,4 +548,26 @@ func migrateLegacyDataDir(legacyDir, targetDir string) {
 			log.Printf("迁移旧数据目录项 %s 失败（已保留在旧目录）: %v", name, err)
 		}
 	}
+}
+
+// runtimeAdapter 把 runtimebin.Manager 适配成 officebin.RuntimeProvider。
+//
+// 存在的唯一理由是避免两个包互相 import（runtimebin 不该知道 Office，
+// officebin 不该知道 node 从哪来）。转换只发生在装配层。
+type runtimeAdapter struct{ m *runtimebin.Manager }
+
+func (a runtimeAdapter) NodeBin() string     { return a.m.NodeBin() }
+func (a runtimeAdapter) NpmBin() string      { return a.m.NpmBin() }
+func (a runtimeAdapter) NodeInstalled() bool { return a.m.NodeInstalled() }
+func (a runtimeAdapter) VenvPython() string  { return a.m.VenvPython() }
+func (a runtimeAdapter) VenvInstalled() bool { return a.m.VenvInstalled() }
+func (a runtimeAdapter) PathDirs() []string  { return a.m.PathDirs() }
+
+func (a runtimeAdapter) PyPkgs() []officebin.PyPkgRef {
+	raw := a.m.PyPkgList()
+	out := make([]officebin.PyPkgRef, 0, len(raw))
+	for _, p := range raw {
+		out = append(out, officebin.PyPkgRef{Name: p.Name, Version: p.Version})
+	}
+	return out
 }
