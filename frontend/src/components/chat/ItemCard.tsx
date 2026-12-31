@@ -123,8 +123,7 @@ function ProposedPlan({ text }: { text: string }) {
 function ReasoningCard({ item }: { item: Item }) {
   const [open, setOpen] = useState(false);
   const { summary, content } = reasoningText(item);
-  const text = summary || content;
-  if (!text.trim()) return null;
+  if (!summary.trim() && !content.trim()) return null;
   return (
     <div className="my-1.5 rounded-lg border border-line bg-panel/60">
       <button
@@ -132,12 +131,13 @@ function ReasoningCard({ item }: { item: Item }) {
         className="w-full text-left px-3 py-1.5 text-xs text-muted flex items-center justify-between"
         onClick={() => setOpen(!open)}
       >
-        <span>思考过程 {summary ? "（摘要）" : ""}</span>
+        <span>思考过程</span>
         <span>{open ? "收起 ▲" : "展开 ▼"}</span>
       </button>
       {open && (
-        <div className="px-3 pb-2 text-xs text-muted whitespace-pre-wrap break-words leading-relaxed">
-          {text}
+        <div className="px-3 pb-2 space-y-2 text-xs text-muted whitespace-pre-wrap break-words leading-relaxed">
+          {summary.trim() && <div>{summary}</div>}
+          {content.trim() && <div>{content}</div>}
         </div>
       )}
     </div>

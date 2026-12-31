@@ -365,8 +365,9 @@ func (t *Thread) onItemCompleted(params json.RawMessage) {
 
 func (t *Thread) onTextDelta(params json.RawMessage, kind string) {
 	var p struct {
-		ItemID string `json:"itemId"`
-		Delta  string `json:"delta"`
+		ItemID       string `json:"itemId"`
+		Delta        string `json:"delta"`
+		ContentIndex *int   `json:"contentIndex"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
@@ -378,15 +379,21 @@ func (t *Thread) onTextDelta(params json.RawMessage, kind string) {
 		t.streamText[p.ItemID] += p.Delta
 	}
 	t.mu.Unlock()
-	t.emitThread(KindItemDelta, map[string]any{
+	payload := map[string]any{
 		"itemId": p.ItemID, "kind": kind, "delta": p.Delta,
-	})
+	}
+	// reasoning 的 content[] 是多段数组，codex 用 contentIndex 指出写哪一段。
+	if p.ContentIndex != nil {
+		payload["contentIndex"] = *p.ContentIndex
+	}
+	t.emitThread(KindItemDelta, payload)
 }
 
 func (t *Thread) onReasoningSummaryDelta(params json.RawMessage) {
 	var p struct {
-		ItemID string `json:"itemId"`
-		Delta  string `json:"delta"`
+		ItemID       string `json:"itemId"`
+		Delta        string `json:"delta"`
+		SummaryIndex *int   `json:"summaryIndex"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
@@ -394,9 +401,13 @@ func (t *Thread) onReasoningSummaryDelta(params json.RawMessage) {
 	t.mu.Lock()
 	t.streamReasoning[p.ItemID] += p.Delta
 	t.mu.Unlock()
-	t.emitThread(KindItemDelta, map[string]any{
+	payload := map[string]any{
 		"itemId": p.ItemID, "kind": "reasoningSummary", "delta": p.Delta,
-	})
+	}
+	if p.SummaryIndex != nil {
+		payload["summaryIndex"] = *p.SummaryIndex
+	}
+	t.emitThread(KindItemDelta, payload)
 }
 
 func (t *Thread) onCommandOutputDelta(params json.RawMessage) {

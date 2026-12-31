@@ -93,6 +93,40 @@ describe("threadState", () => {
     expect(s.snapshot!.activeFlags).toContain("waitingOnApproval");
   });
 
+  it("reasoningSummary delta 按 summaryIndex 累积进字符串数组", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "item/started", {
+      turnId: "t1",
+      item: { id: "r1", type: "reasoning", raw: { id: "r1", type: "reasoning", summary: [], content: [] } },
+    });
+    s = applyEvent(s, "item/delta", { itemId: "r1", kind: "reasoningSummary", summaryIndex: 0, delta: "先" });
+    s = applyEvent(s, "item/delta", { itemId: "r1", kind: "reasoningSummary", summaryIndex: 0, delta: "想" });
+    expect(s.snapshot!.turns[0].items[0].raw.summary).toEqual(["先想"]);
+
+    // 第二段（summaryPartAdded 之后 summaryIndex=1）
+    s = applyEvent(s, "item/delta", { itemId: "r1", kind: "reasoningSummary", summaryIndex: 1, delta: "再想" });
+    expect(s.snapshot!.turns[0].items[0].raw.summary).toEqual(["先想", "再想"]);
+  });
+
+  it("reasoning 正文 delta 按 contentIndex 累积，不带 index 时追加到末段", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "item/started", {
+      turnId: "t1",
+      item: { id: "r1", type: "reasoning", raw: { id: "r1", type: "reasoning", summary: [], content: [] } },
+    });
+    s = applyEvent(s, "item/delta", { itemId: "r1", kind: "reasoning", contentIndex: 0, delta: "正文" });
+    s = applyEvent(s, "item/delta", { itemId: "r1", kind: "reasoning", delta: "续写" });
+    expect(s.snapshot!.turns[0].items[0].raw.content).toEqual(["正文续写"]);
+  });
+
+  it("reasoning delta 早于 item/started 到达时不丢字", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "item/delta", { itemId: "r9", kind: "reasoningSummary", summaryIndex: 0, delta: "摘要" });
+    const it = s.snapshot!.turns[0].items[0];
+    expect(it.type).toBe("reasoning");
+    expect(it.raw.summary).toEqual(["摘要"]);
+  });
+
   it("快照里 items 为 null（Go nil 切片）时归一成空数组，不炸 TurnView", () => {
     const raw = '{"meta":{"id":"t1"},"status":"active","turns":[{"id":"turn1","status":"inProgress","items":null}]}';
     const s = applySnapshot(JSON.parse(raw));
