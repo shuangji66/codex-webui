@@ -18,6 +18,13 @@ export function panelMaxHeight(): number {
 /** 向上/向下展开时都要留的最小高度，免得贴边时被压成一条缝。 */
 const MIN_PANEL_HEIGHT = 120;
 
+/** 贴住输入卡展开时与它的缝隙（对齐 ccweb / DSH 的 `calc(100% + 4px)`）。 */
+const ATTACH_GAP = 4;
+/** 贴附面板的高度上限：通用上限的一半（不把整块对话区盖掉）。 */
+const ATTACH_MAX_HEIGHT_RATIO = 0.5;
+/** 贴附面板顶部至少给表头留出的空间（表头 h-14 = 56px + 8px 间隙）。 */
+const ATTACH_TOP_MARGIN = 64;
+
 export interface AnchoredPanelPosition {
   left: number;
   /** 实际使用的宽度（已按视口收窄）。 */
@@ -26,6 +33,64 @@ export interface AnchoredPanelPosition {
   bottom?: number;
   maxHeight: number;
   placement: "above" | "below";
+}
+
+/**
+ * 贴住某个元素展开（输入框的添加菜单）：宽度与它一致、左右边缘对齐、默认朝上长。
+ *
+ * 与 anchoredPanelPosition 的区别是**不按触发按钮定位**：按 `+` 按钮定位时面板底边只到
+ * 按钮上沿，会把输入框正文盖住；这里整块贴在输入卡上方，与它等宽（对齐 ccweb / DSH）。
+ */
+export function attachedPanelPosition(rect: DOMRect, preferredHeight: number): AnchoredPanelPosition {
+  const width = Math.max(160, Math.min(rect.width, window.innerWidth - VIEWPORT_MARGIN * 2));
+  const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
+  const left = Math.min(Math.max(VIEWPORT_MARGIN, rect.left), maxLeft);
+
+  const height = Math.min(preferredHeight, Math.round(panelMaxHeight() * ATTACH_MAX_HEIGHT_RATIO));
+  const spaceAbove = rect.top - ATTACH_GAP - ATTACH_TOP_MARGIN;
+  const spaceBelow = window.innerHeight - rect.bottom - ATTACH_GAP - VIEWPORT_MARGIN;
+  // 默认朝上（不盖住输入卡）；只有上面确实塞不下、下面更宽裕时才翻到下面。
+  const above = spaceAbove >= MIN_PANEL_HEIGHT || spaceAbove >= spaceBelow;
+  const maxHeight = Math.max(MIN_PANEL_HEIGHT, Math.min(height, above ? spaceAbove : spaceBelow));
+
+  return above
+    ? { left, width, bottom: window.innerHeight - rect.top + ATTACH_GAP, maxHeight, placement: "above" }
+    : { left, width, top: rect.bottom + ATTACH_GAP, maxHeight, placement: "below" };
+}
+
+/** 贴在某个元素上展开的浮层位置：跟随它的尺寸与滚动（添加菜单用）。 */
+export function useAttachedPanel(
+  target: HTMLElement | null,
+  open: boolean,
+  preferredHeight: number,
+): AnchoredPanelPosition | null {
+  const [pos, setPos] = useState<AnchoredPanelPosition | null>(null);
+
+  const update = useCallback(() => {
+    if (!target) return;
+    setPos(attachedPanelPosition(target.getBoundingClientRect(), preferredHeight));
+  }, [target, preferredHeight]);
+
+  useLayoutEffect(() => {
+    if (!open || !target) {
+      setPos(null);
+      return;
+    }
+    update();
+  }, [open, target, update]);
+
+  useEffect(() => {
+    if (!open || !target) return;
+    window.addEventListener("resize", update);
+    // 捕获阶段：输入卡自己在滚动容器里（新对话页），列表滚动时也要跟着走。
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, target, update]);
+
+  return pos;
 }
 
 /**
@@ -171,6 +236,7 @@ export function Menu({
   onClose,
   width = 200,
   align = "start",
+  attachTo = null,
 }: {
   open: boolean;
   anchor: HTMLElement | null;
@@ -178,10 +244,18 @@ export function Menu({
   onClose: () => void;
   width?: number;
   align?: "start" | "end";
+  /**
+   * 贴在这个元素上展开（输入卡）：宽度与它一致、左右对齐、朝上长，不盖住它。
+   * 设了它 `width` / `align` 不再参与定位（触发按钮只负责开合与「点外部」判定）。
+   */
+  attachTo?: HTMLElement | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const height = menuHeight(items);
-  const pos = useAnchoredPanel(anchor, open, width, height, align);
+  // 两个定位 hook 都调用（hook 不能条件调用），没在用的那个收到 open=false 只返回 null。
+  const attached = useAttachedPanel(attachTo, open && attachTo !== null, height);
+  const anchored = useAnchoredPanel(anchor, open && attachTo === null, width, height, align);
+  const pos = attachTo === null ? anchored : attached;
   useDismiss(open, ref, anchor, onClose);
 
   // 条目清空或触发元素被卸载（anchor 脱离 DOM）时按已关闭处理，避免空框/错位。

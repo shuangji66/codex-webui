@@ -8,19 +8,16 @@ import { modelsForProvider, resolveProviderId } from "../../lib/models";
 import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import { Menu, type MenuItem } from "../common/Menu";
 import { ModelMenu } from "./ModelMenu";
+import { PermissionMenu } from "./PermissionMenu";
 import {
-  IconAlert,
-  IconChevronDown,
   IconClose,
-  IconEye,
+  IconChevronDown,
   IconFile,
   IconFileText,
   IconFolder,
   IconImage,
-  IconLock,
   IconPlus,
   IconSend,
-  IconShield,
   IconSparkles,
   IconStop,
 } from "../common/Icons";
@@ -29,9 +26,9 @@ import { baseName } from "../../lib/fsBrowse";
 
 // Composer 对齐 ccweb 的输入框：
 //   - 一张大圆角卡片（bg-canvas + border-line + shadow-soft），顶部文本区，底部工具条；
-//   - 工具条：`+` 添加菜单（本地文件/图片 · 从飞牛选择 · 引用工作区文件 · 技能）、权限模式
-//     菜单（沙箱 × 审批合一档，带图标）、Plan 开关（逐轮可切）、模型菜单（提供商 + 模型 +
-//     推理等级融合成一级入口）、右端品牌色发送/停止圆钮；
+//   - 工具条：`+` 添加菜单（贴输入卡上方、与它等宽；本地文件/图片 · 从飞牛选择 · 引用
+//     工作区文件 · 技能）、权限菜单（沙箱 / 审批 两级，与模型菜单同一套交互）、Plan 开关
+//     （逐轮可切）、模型菜单（提供商 + 模型 + 推理等级融合成一级入口）、右端发送/停止圆钮；
 //   - **工作区胶囊只在草稿页**（对话一旦建立 cwd 就绑定了，改它没有意义）；
 //     Plan 在工具条里，因为它是逐轮的参数（对齐 ccweb 把模式放工具条的做法）。
 export function Composer({ centered = false }: { centered?: boolean }) {
@@ -43,6 +40,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [attachErr, setAttachErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
@@ -289,25 +287,6 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     })),
   ];
 
-  // ---- 浮层：权限模式（沙箱 × 审批 合一档，带图标） ----
-  const [permAnchor, setPermAnchor] = useState<HTMLElement | null>(null);
-  const permKey = `${curSandbox}|${curApproval}`;
-  const permItems: MenuItem[] = SANDBOX_MODES.flatMap((s) =>
-    APPROVAL_POLICIES.map((p) => ({
-      id: `${s.value}|${p.value}`,
-      group: s.label,
-      label: `${s.label} · ${p.label}`,
-      meta: p.hint,
-      icon: permIcon(s.value, p.value),
-      checked: permKey === `${s.value}|${p.value}`,
-      danger: s.value === "danger-full-access",
-      onSelect: () => {
-        void onSandbox(s.value);
-        void onApproval(p.value);
-      },
-    })),
-  );
-
   // ---- 浮层：工作区菜单（仅草稿页） ----
   const [wsAnchor, setWsAnchor] = useState<HTMLElement | null>(null);
   const wsItems: MenuItem[] = [
@@ -329,7 +308,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
   // 输入框卡片本体（新对话页与对话页共用）。
   const card = (
-    <div className="rounded-panel border border-line bg-canvas p-2 shadow-soft transition focus-within:border-brand/40">
+    <div
+      ref={cardRef}
+      className="rounded-panel border border-line bg-canvas p-2 shadow-soft transition focus-within:border-brand/40"
+    >
       {attachments.length > 0 && (
         <div className="mb-1.5 flex flex-wrap gap-1.5 px-1 pt-1">
           {attachments.map((a) => (
@@ -391,25 +373,13 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           <IconPlus size={17} />
         </button>
 
-        {/* 权限模式：沙箱 × 审批合一档（图标随档位变，危险档红色） */}
-        <button
-          type="button"
-          onClick={(e) => {
-            const el = e.currentTarget;
-            setPermAnchor((prev) => (prev === el ? null : el));
-          }}
-          aria-label={`权限模式 ${sandboxShort(curSandbox)} · ${approvalShort(curApproval)}`}
-          aria-haspopup="menu"
-          aria-expanded={permAnchor !== null}
-          title="权限模式（沙箱 × 审批）"
-          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] outline-none transition hover:bg-panel-strong ${
-            curSandbox === "danger-full-access" ? "text-danger" : "text-muted hover:text-ink"
-          }`}
-        >
-          {permIcon(curSandbox, curApproval)}
-          <span className="max-w-[9rem] truncate">{sandboxShort(curSandbox)}</span>
-          <IconChevronDown size={11} className="shrink-0 opacity-60" />
-        </button>
+        {/* 权限模式：沙箱 / 审批 两级菜单（与模型菜单同一套交互） */}
+        <PermissionMenu
+          sandbox={curSandbox}
+          approval={curApproval}
+          onPickSandbox={(v) => void onSandbox(v)}
+          onPickApproval={(v) => void onApproval(v)}
+        />
 
         {/* Plan 模式（逐轮开关，在输入框工具条内，对齐 ccweb 把模式放工具条的做法） */}
         <button
@@ -521,9 +491,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         </div>
       </div>
 
-      {/* 浮层：添加菜单 / 权限模式菜单 / 工作区菜单 */}
-      <Menu open={addAnchor !== null} anchor={addAnchor} items={addItems} onClose={() => setAddAnchor(null)} width={264} />
-      <Menu open={permAnchor !== null} anchor={permAnchor} items={permItems} onClose={() => setPermAnchor(null)} width={264} />
+      {/* 浮层：添加菜单（贴输入卡上方、与它等宽，对齐 ccweb / DSH） / 工作区菜单 */}
+      <Menu
+        open={addAnchor !== null}
+        anchor={addAnchor}
+        attachTo={cardRef.current}
+        items={addItems}
+        onClose={() => setAddAnchor(null)}
+      />
       <Menu open={wsAnchor !== null} anchor={wsAnchor} items={wsItems} onClose={() => setWsAnchor(null)} width={248} />
 
       {wsPicker && (
@@ -548,14 +523,6 @@ interface PendingAttachment {
 function isImageFile(f: File): boolean {
   if (f.type.startsWith("image/")) return true;
   return /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(f.name);
-}
-
-/** 权限档位的图标（对齐 ccweb 的 permissionModeIcon）：同一档位用同一枚形状。 */
-function permIcon(sandbox: string, approval: string) {
-  if (sandbox === "danger-full-access") return <IconAlert size={13} className="shrink-0" />;
-  if (sandbox === "read-only") return <IconEye size={13} className="shrink-0" />;
-  if (approval === "never") return <IconLock size={13} className="shrink-0" />;
-  return <IconShield size={13} className="shrink-0" />;
 }
 
 function sandboxShort(s: string): string {

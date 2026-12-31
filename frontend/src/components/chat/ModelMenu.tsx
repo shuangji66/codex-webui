@@ -148,10 +148,10 @@ export function ModelMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         title={`${selectedLabel}${efforts.length > 0 ? ` · ${effortLabel}` : ""}`}
-        className="flex min-w-0 flex-1 items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-muted outline-none transition hover:bg-panel-strong hover:text-ink"
+        className="flex h-8 max-w-[14rem] shrink-0 items-center gap-1 rounded-full px-2 text-[11.5px] text-muted outline-none transition hover:bg-panel-strong hover:text-ink"
       >
         <IconSpark size={13} className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-left">{selectedLabel}</span>
+        <span className="min-w-0 truncate text-left">{selectedLabel}</span>
         {efforts.length > 0 && <span className="shrink-0 text-[10.5px] text-faint">{effortLabel}</span>}
         <IconChevronDown size={11} className={`shrink-0 opacity-60 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
