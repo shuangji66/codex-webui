@@ -156,6 +156,7 @@ export function LeftSidebar({
     { key: "skills" as const, label: "技能中心", icon: (size: number) => <IconSparkles size={size} /> },
     { key: "hooks" as const, label: "Hooks", icon: (size: number) => <IconHook size={size} /> },
     { key: "usage" as const, label: "用量", icon: (size: number) => <IconGauge size={size} /> },
+    { key: "history" as const, label: "历史记录", icon: (size: number) => <IconHistory size={size} /> },
   ];
 
   // 功能区入口：点一下打开整页，再点同一个入口回到对话（对齐 ccweb 的
@@ -427,7 +428,7 @@ export function LeftSidebar({
           icon: <IconTrash size={13} />,
           danger: true,
           onSelect: () => {
-            if (window.confirm("删除这条对话？")) void deleteConversation(convMenuConv.id);
+            if (window.confirm("删除这条对话？会同时删除 codex 侧的历史记录，不可恢复。")) void deleteConversation(convMenuConv.id);
           },
         },
       ]

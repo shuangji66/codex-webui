@@ -36,7 +36,16 @@ import { cleanPath, workspaceFor } from "../lib/workspaces";
 import { adoptDraftRightTabsScope, dropRightTabsScope } from "../lib/rightTabs";
 import { DEFAULT_PRESET_KEY, presetByKey, resolveKnobs } from "../lib/permissionPresets";
 
-export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "usage" | "settings" | "dirs";
+export type FeatureView =
+  | "chat"
+  | "models"
+  | "mcp"
+  | "skills"
+  | "hooks"
+  | "usage"
+  | "history"
+  | "settings"
+  | "dirs";
 
 export interface AppState {
   info: InfoResp | null;
@@ -103,6 +112,15 @@ export interface AppState {
   openNewChatDraft: () => void;
   openConversation: (id: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
+  /**
+   * 批量删除（历史记录页的多选）。
+   *
+   * **逐条串行删**：每条都要走「删右栏标签 / 清 doneIds / 当前会话落点重选」那一整套，
+   * 另开并发路径必然漂移；后端每条也要等 app-server 回 thread/delete。
+   *
+   * 返回成功删除的条数；失败的留在列表里（error 由单条路径设过）。
+   */
+  deleteConversations: (ids: string[]) => Promise<number>;
   renameConversation: (id: string, title: string) => Promise<void>;
   /** 置顶 / 取消置顶（纯列表偏好）。 */
   pinConversation: (id: string, pinned: boolean) => Promise<void>;
@@ -169,12 +187,66 @@ function readDraftPrefs(): DraftPrefs | null {
   return null;
 }
 
+/**
+ * 把当前活跃会话清掉（回到草稿态），但**不改 `view`**。
+ *
+ * 历史记录页 / 模型页等整页功能页上删掉当前会话时：对话区此刻根本没显示出来，
+ * 用 `openNewChatDraft()`（强制 `view: "chat"`）会把用户从浏览的页面里拽走。
+ * 只清掉 `activeConversationId` 并记下草稿意图即可——下次切回对话时落在草稿页。
+ */
+function resetActiveToDraftKeepView(set: StoreSet): void {
+  set({ activeConversationId: null, newChatDraft: true });
+  writeActiveKey(null);
+}
+
 function writeActiveKey(id: string | null) {
   try {
     if (id) localStorage.setItem(ACTIVE_KEY, id);
     else localStorage.removeItem(ACTIVE_KEY);
   } catch {
     // ignore
+  }
+}
+
+/** store 的 set / get 签名（抽出来给单条删除辅助函数用，避免在闭包里重复写）。 */
+type StoreSet = (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void;
+type StoreGet = () => AppState;
+
+/**
+ * 删一条会话（`deleteConversation` 与 `deleteConversations` 共用的唯一实现）。
+ *
+ * 返回是否删成功。`opts.skipFallback` 给批量路径用：批量时落点由调用方统一选，
+ * 这里不再回草稿页（否则删到当前那条时会把用户拽走）。
+ */
+async function deleteOneConversation(
+  set: StoreSet,
+  get: StoreGet,
+  id: string,
+  opts: { skipFallback?: boolean } = {},
+): Promise<boolean> {
+  try {
+    await api(`/api/conversation/${encodeURIComponent(id)}`, { method: "DELETE" });
+    // 对话没了，右栏那份标签（连同里面挂着的终端）也按会话 id 记：留着只会让
+    // 一个 shell 在后台跑到页面关闭。
+    dropRightTabsScope(id);
+    set((s) => {
+      const { [id]: _gone, ...doneIds } = s.doneIds;
+      void _gone;
+      return {
+        conversations: s.conversations.filter((c) => c.id !== id),
+        activeConversationId: s.activeConversationId === id ? null : s.activeConversationId,
+        doneIds,
+      };
+    });
+    if (!opts.skipFallback && get().activeConversationId === null) {
+      // 正在对话页看着它 → 回新对话页（原行为）；在功能页删掉 → 留在当前功能页。
+      if (get().view === "chat") get().openNewChatDraft();
+      else resetActiveToDraftKeepView(set);
+    }
+    return true;
+  } catch (e) {
+    set({ errorBanner: (e as Error).message });
+    return false;
   }
 }
 
@@ -402,26 +474,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteConversation: async (id: string) => {
-    try {
-      await api(`/api/conversation/${encodeURIComponent(id)}`, { method: "DELETE" });
-      // 对话没了，右栏那份标签（连同里面挂着的终端）也按会话 id 记：留着只会让
-      // 一个 shell 在后台跑到页面关闭。
-      dropRightTabsScope(id);
-      set((s) => {
-        const { [id]: _gone, ...doneIds } = s.doneIds;
-        void _gone;
-        return {
-          conversations: s.conversations.filter((c) => c.id !== id),
-          activeConversationId: s.activeConversationId === id ? null : s.activeConversationId,
-          doneIds,
-        };
-      });
-      if (get().activeConversationId === null) {
-        get().openNewChatDraft();
-      }
-    } catch (e) {
-      set({ errorBanner: (e as Error).message });
+    await deleteOneConversation(set, get, id);
+  },
+
+  deleteConversations: async (ids: string[]) => {
+    const targets = [...new Set(ids.filter(Boolean))];
+    if (targets.length === 0) return 0;
+    // 当前会话在删除名单里：先回草稿页（落点只选一次），否则每删到它都会再触发
+    // 一次「回草稿」判断。
+    const active = get().activeConversationId;
+    if (active && targets.includes(active)) {
+      if (get().view === "chat") get().openNewChatDraft();
+      else resetActiveToDraftKeepView(set);
     }
+    let done = 0;
+    for (const id of targets) {
+      if (await deleteOneConversation(set, get, id, { skipFallback: true })) done += 1;
+    }
+    // 整批只刷一次列表（逐条刷没有额外收益，还会让后端每条都重写一遍 conversations.json）。
+    await get().loadConversations();
+    return done;
   },
 
   renameConversation: async (id: string, title: string) => {
@@ -467,8 +539,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           c.id === id ? { ...c, ...res.data, archived } : c,
         ),
       }));
-      // 归档的是当前打开的对话：回「新对话」页（不替用户猜下一条该打开哪条）。
-      if (archived && get().activeConversationId === id) get().openNewChatDraft();
+      // 归档的是当前打开的对话：在对话页上 → 回「新对话」页（不替用户猜下一条该打开哪条）；
+      // 在历史记录页等功能页上 → 留在当前页，别把用户从浏览的清单里拽走。
+      if (archived && get().activeConversationId === id) {
+        if (get().view === "chat") get().openNewChatDraft();
+        else resetActiveToDraftKeepView(set);
+      }
     } catch (e) {
       set({ errorBanner: (e as Error).message });
     }

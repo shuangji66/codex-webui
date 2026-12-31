@@ -11,6 +11,7 @@ import { SettingsDrawer, type SettingsTabKey } from "./components/settings/Setti
 import { DirSettingsPage } from "./components/settings/DirSettingsPage";
 import { HooksPage, SkillsPage } from "./components/settings/FeaturePages";
 import { UsagePage } from "./components/settings/UsagePage";
+import { HistoryPage } from "./components/settings/HistoryPage";
 import { McpPage } from "./components/settings/McpPage";
 import { ModelsPage } from "./components/settings/ModelsPage";
 import { BrandMark } from "./components/common/Icons";
@@ -168,6 +169,11 @@ export function App() {
             {view === "usage" && (
               <FeaturePageShell>
                 <UsagePage />
+              </FeaturePageShell>
+            )}
+            {view === "history" && (
+              <FeaturePageShell>
+                <HistoryPage />
               </FeaturePageShell>
             )}
             {view === "dirs" && <DirSettingsPage />}

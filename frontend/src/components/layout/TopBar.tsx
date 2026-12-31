@@ -104,6 +104,8 @@ function viewTitle(view: string): string {
       return "Hooks";
     case "usage":
       return "用量";
+    case "history":
+      return "历史记录";
     default:
       return "Codex";
   }
