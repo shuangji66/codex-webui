@@ -20,6 +20,7 @@ import {
   genericToolView,
   hookPromptText,
   imageViewPath,
+  mcpCallView,
   planItemText,
   reasoningText,
   sleepView,
@@ -27,6 +28,7 @@ import {
   subAgentActivityView,
   webSearchView,
 } from "./items";
+import { mcpToolSummary, mcpToolTitle, mcpKind } from "./mcpTools";
 
 /** 步骤的图标种类（组件侧映射到具体图标）。 */
 export type StepKind =
@@ -81,6 +83,12 @@ export function stepKind(it: Item): StepKind {
       return "edit";
     case "webSearch":
       return "web";
+    case "mcpToolCall": {
+      // 内置联网搜索与原生 webSearch 归同一类（组头说「搜索了网页」）；
+      // 浏览器 / Office / 第三方工具仍归「工具」。
+      const v = mcpCallView(it);
+      return mcpKind(v.server, v.tool) === "web" ? "web" : "tool";
+    }
     case "imageView":
       return "read";
     case "plan":
@@ -115,8 +123,12 @@ export function stepTitle(it: Item): string {
       return "修改文件";
     case "reasoning":
       return "思考";
-    case "mcpToolCall":
-      return "调用 MCP 工具";
+    case "mcpToolCall": {
+      // 内置 MCP（联网搜索 / 浏览器 / Office）给具体动作名（对齐 ccweb 的 toolLabel）；
+      // 第三方服务的工具名不归我们定义，不猜语义，统一写「调用 MCP 工具」。
+      const v = mcpCallView(it);
+      return mcpToolTitle(v.server, v.tool, v.args, v.resultText) || "调用 MCP 工具";
+    }
     case "dynamicToolCall":
       return "调用动态工具";
     case "functionCallOutput":
@@ -195,7 +207,14 @@ export function stepSummary(it: Item): string {
       return firstLine(str(it.raw.review));
     case "imageGeneration":
       return firstLine(str(it.raw.revisedPrompt) || str(it.raw.status));
-    case "mcpToolCall":
+    case "mcpToolCall": {
+      const v = mcpCallView(it);
+      const summary = mcpToolSummary(v.server, v.tool, v.args);
+      // 内置工具认得出目标就给目标（搜索词 / 地址 / ref / 文件名），没有目标时为空
+      // （`browser_close` 这类无参调用，与 ccweb 一致不给副标题）；
+      // 第三方服务的工具名不归我们定义，仍给 `server / tool`（老口径）。
+      return firstLine(summary || (mcpKind(v.server, v.tool) === "" ? `${v.server} / ${v.tool}` : ""));
+    }
     case "dynamicToolCall":
     case "functionCallOutput":
       return firstLine(genericToolView(it).title);
@@ -234,9 +253,10 @@ export function stepStatus(it: Item): StepStatus {
     case "fileChange":
       return statusOf(str(it.raw.status) || "inProgress");
     case "mcpToolCall": {
-      const error = str(it.raw.error);
-      const s = statusOf(str(it.raw.status) || "inProgress");
-      return error && s.tone === "ok" ? { tone: "fail", label: "失败" } : s;
+      // error 是对象 `{message}`（schema 的 McpToolCallError），走 mcpCallView 取 message。
+      const v = mcpCallView(it);
+      const s = statusOf(v.status);
+      return v.error !== "" && s.tone === "ok" ? { tone: "fail", label: "失败" } : s;
     }
     case "dynamicToolCall": {
       const s = statusOf(str(it.raw.status) || "inProgress");
