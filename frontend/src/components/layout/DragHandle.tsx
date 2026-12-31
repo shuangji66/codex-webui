@@ -183,15 +183,19 @@ export function DragHandle({
  *
  * 对话正文列的宽度跟着**对话区实际宽度**走（窗口缩放、两侧栏拖动都会变），
  * 拿窗口宽度算会在侧栏拖动时算错——所以量容器本身，与 dsh 的 `AppFrame` 同口径。
+ *
+ * 返回的是**回调 ref**，不是 RefObject：调用方可能首帧还没渲染出目标元素
+ * （App 在 `info` 未到时提前 return 了加载页），`useEffect(..., [])` 里读
+ * `ref.current` 会拿到 null 并直接退出、之后再也不会观察，宽度就永远停在
+ * `chatContentWidth(0)` 的最小值上。用节点做 state 依赖，元素挂载后再开始观察。
  */
-export function useElementWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
-  const ref = useRef<T | null>(null);
+export function useElementWidth<T extends HTMLElement>(): [(el: T | null) => void, number] {
+  const [node, setNode] = useState<T | null>(null);
   const [width, setWidth] = useState(0);
 
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const measure = () => setWidth(el.getBoundingClientRect().width);
+    if (!node) return;
+    const measure = () => setWidth(node.getBoundingClientRect().width);
     measure();
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);
@@ -202,12 +206,12 @@ export function useElementWidth<T extends HTMLElement>(): [React.RefObject<T | n
       window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(measure);
     });
-    ro.observe(el);
+    ro.observe(node);
     return () => {
       window.cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, []);
+  }, [node]);
 
-  return [ref, width];
+  return [setNode, width];
 }
