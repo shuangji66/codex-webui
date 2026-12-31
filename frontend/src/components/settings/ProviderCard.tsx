@@ -4,13 +4,30 @@ import {
   parseCapacity,
   REASONING_EFFORTS,
 } from "../../lib/models";
-import type { ProviderInfo, ProviderModel } from "../../transport/types";
+import type { ModelInfo, ProviderInfo, ProviderModel } from "../../transport/types";
 import { Button } from "../common/Button";
 import { SETTINGS_INPUT, StatusPill } from "../common/Section";
 import { IconChevronDown, IconRefresh, IconSearch, IconTrash } from "../common/Icons";
+import {
+  CodexAccountBadge,
+  CodexAccountPanel,
+  CodexAccountRefresh,
+  type LoginStatus,
+} from "./CodexAccountPanel";
 
 // 提供商卡片（「模型」页的列表项）：字段表单 + 模型目录（获取可用模型 / 手动添加 /
-// 逐模型配置）。内置 OpenAI 卡片只读、不可展开（模型目录是 codex 内置的，不需要在界面上摆）。
+// 逐模型配置）。内置 OpenAI 卡片只读，展开后是 Codex 账号面板 + 内置模型列表
+// （内置模型就挂在它下面，账号是它的凭证——不另起一张「Codex 账号」卡片）。
+
+/** 内置 OpenAI 卡片展开时需要的账号面板状态（由 ModelsPage 拉取并传下来）。 */
+export interface CodexAccountProps {
+  status: LoginStatus | null;
+  setStatus: (st: LoginStatus | null) => void;
+  error: string | null;
+  setError: (msg: string | null) => void;
+  reload: () => Promise<LoginStatus | null>;
+  onLogin?: () => void;
+}
 
 export interface ProviderDraft {
   providerId: string;
@@ -46,9 +63,11 @@ export const PROVIDER_PRESETS: Preset[] = [
 export function ProviderCard({
   draft,
   saved,
+  models,
   isBuiltin,
   isDefault,
   busy,
+  codexAccount,
   onPatch,
   onToggle,
   onSave,
@@ -59,9 +78,13 @@ export function ProviderCard({
 }: {
   draft: ProviderDraft;
   saved?: ProviderInfo;
+  /** 内置 OpenAI 卡片展开后展示的 codex 内置模型目录（model/list 的可见项）。 */
+  models?: ModelInfo[];
   isBuiltin: boolean;
   isDefault: boolean;
   busy: boolean;
+  /** 内置 OpenAI 卡片展开后展示的账号面板状态（非内置卡片不用传）。 */
+  codexAccount?: CodexAccountProps;
   onPatch: (patch: Partial<ProviderDraft>) => void;
   onToggle: () => void;
   onSave: () => void;
@@ -100,7 +123,7 @@ export function ProviderCard({
         </span>
         {isDefault && <StatusPill tone="brand">默认</StatusPill>}
         {isBuiltin ? (
-          <StatusPill tone="muted">内置</StatusPill>
+          <CodexAccountBadge status={codexAccount?.status ?? null} />
         ) : (
           <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] text-muted">
             {draft.models.length} 个模型
@@ -123,23 +146,67 @@ export function ProviderCard({
             <IconTrash size={14} />
           </button>
         )}
-        {!isBuiltin && (
-          <button
-            type="button"
-            onClick={onToggle}
-            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
-            aria-label={draft.expanded ? "收起提供商" : "展开提供商"}
-            aria-expanded={draft.expanded}
-          >
-            <IconChevronDown
-              size={14}
-              className={draft.expanded ? "rotate-180 transition-transform" : "transition-transform"}
-            />
-          </button>
+        {isBuiltin && codexAccount && (
+          <CodexAccountRefresh onRefresh={() => void codexAccount.reload()} disabled={busy} />
         )}
+        <button
+          type="button"
+          onClick={onToggle}
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          aria-label={draft.expanded ? "收起提供商" : "展开提供商"}
+          aria-expanded={draft.expanded}
+        >
+          <IconChevronDown
+            size={14}
+            className={draft.expanded ? "rotate-180 transition-transform" : "transition-transform"}
+          />
+        </button>
       </div>
 
-      {!isBuiltin && draft.expanded && (
+      {isBuiltin
+        ? draft.expanded && (
+            <div className="space-y-3 px-3 py-3">
+              {codexAccount && (
+                <CodexAccountPanel
+                  status={codexAccount.status}
+                  setStatus={codexAccount.setStatus}
+                  error={codexAccount.error}
+                  setError={codexAccount.setError}
+                  reload={codexAccount.reload}
+                  onLogin={codexAccount.onLogin}
+                />
+              )}
+              <div className="space-y-1.5 border-t border-line pt-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10.5px] font-medium text-muted">内置模型</span>
+                  <span className="text-[10px] text-faint">
+                    {models && models.length > 0 ? `${models.length} 个` : ""}
+                  </span>
+                </div>
+                {models && models.length > 0 ? (
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    {models.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-panel/40 px-2 py-1"
+                        title={m.description}
+                      >
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink">
+                          {m.displayName || m.id}
+                        </span>
+                        {m.isDefault && <StatusPill tone="brand">默认</StatusPill>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10.5px] text-faint">
+                    暂无内置模型（codex 未启动或模型目录不可用）。
+                  </p>
+                )}
+              </div>
+            </div>
+          )
+        : draft.expanded && (
         <div className="space-y-2.5 px-3 py-3">
           {draft.isNew && (
             <label className="block">

@@ -26,8 +26,8 @@ import { useAppStore } from "../../store/useAppStore";
 //   - 行内按钮只有「切换」两个字，完整语义放 aria-label；
 //   - 不显示安装路径（部署细节）；切换只影响新启动的 app-server。
 //
-// 账号登录不在这里：「模型」页的 Codex 登录区（走运行中的 app-server，见
-// CodexAccountSection）。本页只看进程实际在跑哪个二进制版本。
+// 账号登录不在这里：「模型」页内置 OpenAI 卡片里的 Codex 账号面板（走运行中的
+// app-server，见 CodexAccountPanel）。本页只看进程实际在跑哪个二进制版本。
 
 export interface CodexVersion {
   version: string;

@@ -5,11 +5,11 @@ import { normalizeModel, OPENAI_PROVIDER_ID } from "../../lib/models";
 import type { FetchedModel, ProviderInfo, ProviderModel } from "../../transport/types";
 import { SettingsPage } from "../common/Section";
 import { IconPlus } from "../common/Icons";
-import { CodexAccountSection } from "./CodexAccountSection";
+import { useCodexLoginStatus } from "./CodexAccountPanel";
 import { ModelPickerDialog } from "./ModelPickerDialog";
 import { ProviderCard, type ProviderDraft } from "./ProviderCard";
 
-// 「模型」页：Codex 登录 + 提供商（config.toml 的 [model_providers.*]）与模型。
+// 「模型」页：提供商（config.toml 的 [model_providers.*]）与模型。
 //
 // 交互形态对齐 ccweb 的模型页：每个提供商一张可折叠卡片（头部名字 + 模型数 + 删除），
 // 展开后是字段表单 + 「模型目录」（获取可用模型 / 手动添加 / 逐模型配置）。
@@ -18,11 +18,13 @@ import { ProviderCard, type ProviderDraft } from "./ProviderCard";
 // 与 ccweb 的差别（按 codex 的实际情况）：
 //   - 模型元数据写到 codex 的 model_catalog_json（本应用后端生成合并目录）；
 //   - 没有「协议」「认证方式」选项：codex 只认 OpenAI Responses + Bearer 密钥；
-//   - 内置 OpenAI 卡片只读且不可展开：模型目录是 codex 内置的，不在界面上摆（登录后
-//     输入框的模型下拉直接可用）。
+//   - 内置 OpenAI 卡片只读，展开后是「Codex 账号 + 内置模型列表」：内置模型就挂在
+//     OpenAI 提供商下面，账号是它的凭证——所以账号与内置模型都收在这张卡片里，
+//     不另起一张卡片（登录成功后顺手把内置模型列表拉出来）。
 
 export function ModelsPage() {
   const providers = useAppStore((s) => s.providers);
+  const models = useAppStore((s) => s.models);
   const loadProviders = useAppStore((s) => s.loadProviders);
   const loadModels = useAppStore((s) => s.loadModels);
 
@@ -30,10 +32,18 @@ export function ModelsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState<string | null>(null);
+  const codexAccount = useCodexLoginStatus();
+  const loggedIn = codexAccount.status?.loggedIn ?? null;
 
   useEffect(() => {
     void loadProviders();
   }, [loadProviders]);
+
+  // 登录态一变（登录 / 退出 / 换账号）就重新拉一次模型列表：内置模型由账号决定。
+  useEffect(() => {
+    if (loggedIn === null) return;
+    void loadModels();
+  }, [loggedIn, loadModels]);
 
   const list = providers?.data ?? [];
   const defaultId = providers?.defaultProviderId || OPENAI_PROVIDER_ID;
@@ -144,7 +154,7 @@ export function ModelsPage() {
   return (
     <SettingsPage
       title="模型"
-      desc="Codex 账号决定能不能用内置模型；提供商是模型来源（端点 + 密钥），模型挂在提供商下面，模型配置会写进 codex 的模型目录（上下文窗口、图片输入、推理档位）。"
+      desc="提供商是模型来源（端点 + 密钥），模型挂在提供商下面；内置 OpenAI 的模型由 codex 账号提供，模型配置会写进 codex 的模型目录（上下文窗口、图片输入、推理档位）。"
       status={busy ? <span className="text-[11px] text-muted">处理中…</span> : undefined}
     >
       {err && (
@@ -154,8 +164,6 @@ export function ModelsPage() {
       )}
 
       <div className="space-y-3">
-        <CodexAccountSection onLogin={() => void loadModels()} />
-
         {drafts.map((d, idx) => {
           const saved = list.find((p) => p.id === d.providerId);
           const isBuiltin = !d.isNew && saved?.canEdit === false;
@@ -165,9 +173,22 @@ export function ModelsPage() {
               key={d.isNew ? `new-${idx}` : d.providerId}
               draft={d}
               saved={saved}
+              models={isBuiltin ? models : undefined}
               isBuiltin={isBuiltin}
               isDefault={isDefault}
               busy={busy}
+              codexAccount={
+                isBuiltin
+                  ? {
+                      status: codexAccount.status,
+                      setStatus: codexAccount.setStatus,
+                      error: codexAccount.error,
+                      setError: codexAccount.setError,
+                      reload: codexAccount.reload,
+                      onLogin: () => void loadModels(),
+                    }
+                  : undefined
+              }
               onPatch={(patch) => patchDraft(idx, patch)}
               onToggle={() => patchDraft(idx, { expanded: !d.expanded })}
               onSave={() => void saveDraft(d)}
