@@ -13,7 +13,7 @@
 //
 // 分组只影响渲染：Item 本身、id、顺序、转录回放都不动。
 import type { Item, Turn } from "../transport/types";
-import { str } from "./items";
+import { agentMessageText, str } from "./items";
 import { stepKind, stepRunning, stepSummary, type StepKind } from "./steps";
 
 /** 工具按「用户在做什么」归类，组头文案与图标都用它。 */
@@ -334,4 +334,25 @@ export function replyDividerIds(turn: Turn, hidden?: Set<string>, settled = true
   const last = replies[replies.length - 1];
   if (replies.length >= 2 && last && crossedBefore[crossedBefore.length - 1]) out.add(last);
   return out;
+}
+
+/**
+ * 一轮里「最终回答」的复制文本（`msg` 是最终回答那条 agentMessage）。
+ *
+ * 口径对齐 ccweb 的 `replyCopy` 与 DSH 的 turn-tail：复制的是**整轮正文输出**（按顺序
+ * 把所有 agentMessage 拼起来，含收起态下被隐藏的过渡正文），不含思考过程；空白正文
+ * 不算一段回复。按钮只挂在最后一条有正文的回答上，且**这一轮已经结束**才给——
+ * 跑到一半时最后一段只是半句话，挂个复制按钮没意义，还会在过程里冒出来。
+ *
+ * 返回 `undefined` 表示「不给复制入口」。纯函数：`turn` 是完整的一轮。
+ */
+export function replyCopyText(turn: Turn, msg: Item, finished = true): string | undefined {
+  if (!finished) return undefined;
+  const replies = turn.items.filter(
+    (it) => it.type === "agentMessage" && replyText(it) !== "",
+  );
+  const last = replies[replies.length - 1];
+  if (!last || last.id !== msg.id) return undefined;
+  const text = replies.map((it) => agentMessageText(it).trim()).join("\n\n");
+  return text === "" ? undefined : text;
 }

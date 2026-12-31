@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Snapshot, Turn } from "../../transport/types";
 import { ItemCard } from "./ItemCard";
 import { ProcessGroup, TurnCollapse } from "./ProcessGroup";
-import { fileChangeView } from "../../lib/items";
+import { agentMessageText, fileChangeView } from "../../lib/items";
 import { IconChevronDown } from "../common/Icons";
 import { ScrollFollow, useFollowGrowth, withMomentumStopped } from "../../lib/scrollFollow";
 import {
@@ -10,6 +10,7 @@ import {
   collapsedTurns,
   hiddenReplyIds,
   isProcessItem,
+  replyCopyText,
   replyDividerIds,
   runningItem,
   turnFinished,
@@ -313,6 +314,22 @@ function TurnView({
     [turn.items, grouping],
   );
 
+  // 「最终回答」的复制文本（整轮正文，口径见 `lib/process.replyCopyText`）：
+  // 只有这一轮已经结束、且最后一条有正文的 agentMessage 才拿得到值；流式输出中途
+  // 与过渡正文都不给复制入口。每轮至多一条，找到最后一条有正文的再问一次即可。
+  const copy = useMemo(() => {
+    if (!finished) return undefined;
+    for (let i = turn.items.length - 1; i >= 0; i -= 1) {
+      const it = turn.items[i];
+      if (it.type !== "agentMessage" || !agentMessageText(it).trim()) continue;
+      const text = replyCopyText(turn, it, true);
+      return text === undefined ? undefined : { id: it.id, text };
+    }
+    return undefined;
+  }, [turn, finished]);
+  const copyTargetId = copy?.id;
+  const copyText = copy?.text;
+
   const changedFiles = useMemo(() => {
     const map = new Map<string, { adds: number; dels: number }>();
     for (const it of turn.items) {
@@ -404,7 +421,12 @@ function TurnView({
           divider ? "border-t border-brand/50 pt-3 mt-3" : isReply ? "" : dense ? "mt-1" : "mt-2"
         }
       >
-        <ItemCard item={item} dense={dense} streaming={isTail && !finished && item.type === "reasoning"} />
+        <ItemCard
+          item={item}
+          dense={dense}
+          streaming={isTail && !finished && item.type === "reasoning"}
+          copyText={item.id === copyTargetId ? copyText : undefined}
+        />
       </div>
     );
   };
