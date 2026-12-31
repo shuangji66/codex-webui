@@ -47,7 +47,11 @@ type Settings struct {
 	DefaultModel    string `json:"defaultModel,omitempty"`
 	DefaultProvider string `json:"defaultProvider,omitempty"`
 	DefaultEffort   string `json:"defaultEffort,omitempty"`
-	// DefaultSandbox / DefaultApprovalPolicy 是默认权限（两维）。
+	// DefaultPermissionPreset 是默认权限档位（4 档预设之一，见 permissions.go）。
+	// 这是权威字段：DefaultSandbox / DefaultApprovalPolicy 只是它的三维镜像（读旧配置迁移用）。
+	DefaultPermissionPreset string `json:"defaultPermissionPreset,omitempty"`
+	// DefaultSandbox / DefaultApprovalPolicy 是旧版的两维默认权限（只读兼容）：
+	// 写入时以 DefaultPermissionPreset 为准，读取时由它推导出来。
 	DefaultSandbox        string `json:"defaultSandbox,omitempty"`
 	DefaultApprovalPolicy string `json:"defaultApprovalPolicy,omitempty"`
 	// AllowedRoots 是允许访问的目录围栏（空 = 不限制，本机自托管默认不限制）。
@@ -108,15 +112,16 @@ func (m *ProviderModel) UnmarshalJSON(b []byte) error {
 
 // Public 是对外（GET /api/settings）返回的脱敏视图：密码只回「是否已设置」。
 type Public struct {
-	CodexBinary           string   `json:"codexBinary,omitempty"`
-	CodexHome             string   `json:"codexHome,omitempty"`
-	DefaultCwd            string   `json:"defaultCwd,omitempty"`
-	DefaultModel          string   `json:"defaultModel,omitempty"`
-	DefaultProvider       string   `json:"defaultProvider,omitempty"`
-	DefaultEffort         string   `json:"defaultEffort,omitempty"`
-	DefaultSandbox        string   `json:"defaultSandbox,omitempty"`
-	DefaultApprovalPolicy string   `json:"defaultApprovalPolicy,omitempty"`
-	AllowedRoots          []string `json:"allowedRoots,omitempty"`
+	CodexBinary             string   `json:"codexBinary,omitempty"`
+	CodexHome               string   `json:"codexHome,omitempty"`
+	DefaultCwd              string   `json:"defaultCwd,omitempty"`
+	DefaultModel            string   `json:"defaultModel,omitempty"`
+	DefaultProvider         string   `json:"defaultProvider,omitempty"`
+	DefaultEffort           string   `json:"defaultEffort,omitempty"`
+	DefaultPermissionPreset string   `json:"defaultPermissionPreset,omitempty"`
+	DefaultSandbox          string   `json:"defaultSandbox,omitempty"`
+	DefaultApprovalPolicy   string   `json:"defaultApprovalPolicy,omitempty"`
+	AllowedRoots            []string `json:"allowedRoots,omitempty"`
 	// ProviderModels 不在脱敏视图里：它由「模型」页的专门接口维护，设置页不读也不写。
 	ProxyURL string `json:"proxyUrl"`
 	// NpmMirror 永远给出确定的取值（永远不是指针）：默认阿里云镜像，
@@ -133,15 +138,16 @@ type Public struct {
 // TCPPassword 只在设置了非空值时生效（明文，不落盘，只存摘要）；
 // 留空表示沿用已保存的密码。
 type Patch struct {
-	CodexBinary           *string   `json:"codexBinary"`
-	CodexHome             *string   `json:"codexHome"`
-	DefaultCwd            *string   `json:"defaultCwd"`
-	DefaultModel          *string   `json:"defaultModel"`
-	DefaultProvider       *string   `json:"defaultProvider"`
-	DefaultEffort         *string   `json:"defaultEffort"`
-	DefaultSandbox        *string   `json:"defaultSandbox"`
-	DefaultApprovalPolicy *string   `json:"defaultApprovalPolicy"`
-	AllowedRoots          *[]string `json:"allowedRoots"`
+	CodexBinary             *string   `json:"codexBinary"`
+	CodexHome               *string   `json:"codexHome"`
+	DefaultCwd              *string   `json:"defaultCwd"`
+	DefaultModel            *string   `json:"defaultModel"`
+	DefaultProvider         *string   `json:"defaultProvider"`
+	DefaultEffort           *string   `json:"defaultEffort"`
+	DefaultPermissionPreset *string   `json:"defaultPermissionPreset"`
+	DefaultSandbox          *string   `json:"defaultSandbox"`
+	DefaultApprovalPolicy   *string   `json:"defaultApprovalPolicy"`
+	AllowedRoots            *[]string `json:"allowedRoots"`
 
 	ProxyURL  *string `json:"proxyUrl"`
 	NpmMirror *string `json:"npmMirror"`
@@ -170,6 +176,7 @@ func (s *Settings) Normalize() {
 			s.NpmMirror = &mirror
 		}
 	}
+	s.normalizePermission()
 	if !ValidTCPPort(s.TCPPort) {
 		s.TCPPort = DefaultTCPPort
 	}
@@ -183,6 +190,31 @@ func (s *Settings) Normalize() {
 	if s.TCPPasswordHash == "" || s.TCPPasswordSalt == "" {
 		s.TCPEnabled = false
 	}
+}
+
+// normalizePermission 把权限默认档收敛成「key + 三维镜像」的一致状态。
+//
+// 迁移规则（读旧配置时走这里）：
+//   - 有合法 key → 按 key 重算三维（key 是权威）；
+//   - 没有 key 但有旧的两维（defaultSandbox / defaultApprovalPolicy）→ 按两维反推 key，
+//     反推不出（例如 untrusted 这种已退役的审批策略）回落默认档；
+//   - 都没有 → 默认档。
+//
+// 三维字段（defaultSandbox / defaultApprovalPolicy）只是 key 的镜像：前端设置页读它们
+// 没意义，但旧配置里可能还有，留着会让「key 与三维不一致」的状态流出去。
+func (s *Settings) normalizePermission() {
+	preset := LookupPermissionPreset(s.DefaultPermissionPreset)
+	if preset == nil {
+		if key := PresetOfKnobs(s.DefaultSandbox, s.DefaultApprovalPolicy, ""); key != "" {
+			preset = LookupPermissionPreset(key)
+		}
+	}
+	if preset == nil {
+		preset = LookupPermissionPreset(DefaultPermissionPreset)
+	}
+	s.DefaultPermissionPreset = preset.Key
+	s.DefaultSandbox = preset.Sandbox
+	s.DefaultApprovalPolicy = preset.ApprovalPolicy
 }
 
 // Store 是 settings.json 的读写包装。
@@ -248,21 +280,22 @@ func (st *Store) Public() Public {
 
 func (s Settings) public() Public {
 	return Public{
-		CodexBinary:           s.CodexBinary,
-		CodexHome:             s.CodexHome,
-		DefaultCwd:            s.DefaultCwd,
-		DefaultModel:          s.DefaultModel,
-		DefaultProvider:       s.DefaultProvider,
-		DefaultEffort:         s.DefaultEffort,
-		DefaultSandbox:        s.DefaultSandbox,
-		DefaultApprovalPolicy: s.DefaultApprovalPolicy,
-		AllowedRoots:          s.AllowedRoots,
-		ProxyURL:              s.ProxyURL,
-		NpmMirror:             s.NpmMirrorValue(),
-		TCPEnabled:            s.TCPEnabled,
-		TCPPort:               s.TCPPort,
-		TCPPasswordSet:        s.TCPPasswordHash != "",
-		LoginTTLHours:         s.LoginTTLHours,
+		CodexBinary:             s.CodexBinary,
+		CodexHome:               s.CodexHome,
+		DefaultCwd:              s.DefaultCwd,
+		DefaultModel:            s.DefaultModel,
+		DefaultProvider:         s.DefaultProvider,
+		DefaultEffort:           s.DefaultEffort,
+		DefaultPermissionPreset: s.DefaultPermissionPreset,
+		DefaultSandbox:          s.DefaultSandbox,
+		DefaultApprovalPolicy:   s.DefaultApprovalPolicy,
+		AllowedRoots:            s.AllowedRoots,
+		ProxyURL:                s.ProxyURL,
+		NpmMirror:               s.NpmMirrorValue(),
+		TCPEnabled:              s.TCPEnabled,
+		TCPPort:                 s.TCPPort,
+		TCPPasswordSet:          s.TCPPasswordHash != "",
+		LoginTTLHours:           s.LoginTTLHours,
 	}
 }
 
@@ -311,11 +344,28 @@ func (st *Store) Apply(p Patch) (Public, error) {
 	if p.DefaultEffort != nil {
 		next.DefaultEffort = *p.DefaultEffort
 	}
-	if p.DefaultSandbox != nil {
-		next.DefaultSandbox = *p.DefaultSandbox
+	if p.DefaultPermissionPreset != nil {
+		if LookupPermissionPreset(*p.DefaultPermissionPreset) == nil {
+			return Public{}, fmt.Errorf("未知权限档位: %q", *p.DefaultPermissionPreset)
+		}
+		next.DefaultPermissionPreset = *p.DefaultPermissionPreset
 	}
-	if p.DefaultApprovalPolicy != nil {
-		next.DefaultApprovalPolicy = *p.DefaultApprovalPolicy
+	// 旧版两维字段仍然接受（老前端 / 脚本可能还在发）：按两维反推档位，
+	// 反推不出就明确报错——不静默把用户的请求改成另一档。
+	if p.DefaultSandbox != nil || p.DefaultApprovalPolicy != nil {
+		sandbox := next.DefaultSandbox
+		if p.DefaultSandbox != nil {
+			sandbox = *p.DefaultSandbox
+		}
+		approval := next.DefaultApprovalPolicy
+		if p.DefaultApprovalPolicy != nil {
+			approval = *p.DefaultApprovalPolicy
+		}
+		key := PresetOfKnobs(sandbox, approval, "")
+		if key == "" {
+			return Public{}, fmt.Errorf("沙箱 %q + 审批 %q 不构成任何一档权限预设", sandbox, approval)
+		}
+		next.DefaultPermissionPreset = key
 	}
 	if p.AllowedRoots != nil {
 		next.AllowedRoots = *p.AllowedRoots

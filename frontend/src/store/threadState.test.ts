@@ -181,4 +181,31 @@ describe("threadState", () => {
     expect(agentMessageText(it)).toBe("ok");
     expect((it.raw as Record<string, unknown>).raw).toBeUndefined();
   });
+
+  it("thread/settings/updated 更新审批策略与审查者（与后端 events.go 对齐）", () => {
+    let s = applySnapshot({
+      meta: { id: "t1", sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "user" },
+      status: "idle",
+      turns: [],
+      pending: [],
+    });
+    s = applyEvent(s, "thread/settings/updated", {
+      sandboxPolicy: { type: "readOnly", networkAccess: false },
+      approvalPolicy: "never",
+      approvalsReviewer: "auto_review",
+      model: "gpt-x",
+    });
+    expect(s.snapshot!.meta.sandbox).toBe("read-only");
+    expect(s.snapshot!.meta.approvalPolicy).toBe("never");
+    expect(s.snapshot!.meta.approvalsReviewer).toBe("auto_review");
+    expect(s.snapshot!.meta.model).toBe("gpt-x");
+  });
+
+  it("thread/settings/updated 的 granular 审批策略记成 granular", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "thread/settings/updated", {
+      approvalPolicy: { granular: { sandbox_approval: true, rules: true, mcp_elicitations: false } },
+    });
+    expect(s.snapshot!.meta.approvalPolicy).toBe("granular");
+  });
 });

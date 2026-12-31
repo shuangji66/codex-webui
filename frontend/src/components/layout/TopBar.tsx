@@ -1,5 +1,6 @@
 import { useAppStore } from "../../store/useAppStore";
 import { IconPanel } from "../common/Icons";
+import { presetLabel } from "../../lib/permissionPresets";
 
 // TopBar 对齐 ccweb：56px 高、bg-canvas（与主区同色，只画底边线）、左侧标题 + 模式胶囊、右侧图标按钮。
 //
@@ -42,7 +43,11 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
         {view === "chat" && conv && (
           <div className="hidden items-center gap-1.5 md:flex">
             <span className="rounded-full bg-panel px-2 py-0.5 text-[10.5px] text-muted">
-              {sandboxLabel(snap?.meta.sandbox || conv.sandbox)}
+              {presetLabel({
+                sandbox: snap?.meta.sandbox || conv.sandbox,
+                approvalPolicy: snap?.meta.approvalPolicy || conv.approvalPolicy,
+                approvalsReviewer: snap?.meta.approvalsReviewer || conv.approvalsReviewer,
+              })}
             </span>
           </div>
         )}
@@ -64,17 +69,6 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
       </div>
     </header>
   );
-}
-
-function sandboxLabel(s?: string): string {
-  switch (s) {
-    case "read-only":
-      return "只读沙箱";
-    case "danger-full-access":
-      return "完全访问";
-    default:
-      return "工作区可写";
-  }
 }
 
 function viewTitle(view: string): string {

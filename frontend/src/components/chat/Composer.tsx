@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SkillInfo, TurnInputItem } from "../../transport/types";
-import { APPROVAL_POLICIES, SANDBOX_MODES } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
 import { apiGet, apiUpload } from "../../lib/api";
 import { canPickFnos, fnosInHost, pickFnosFiles } from "../../lib/fnos";
 import { modelsForProvider, resolveProviderId } from "../../lib/models";
+import {
+  DANGER_CONFIRM,
+  isDangerousPreset,
+  presetOfKnobs,
+  resolveKnobs,
+  type PermissionPresetKey,
+} from "../../lib/permissionPresets";
 import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import { Menu, type MenuItem } from "../common/Menu";
 import { ModelMenu } from "./ModelMenu";
@@ -79,6 +85,11 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     "on-request";
   const curEffort = conv ? conv.effort || "" : draftSettings.effort;
   const curReviewer = snapshot?.meta.approvalsReviewer || conv?.approvalsReviewer || "user";
+  const curPreset = presetOfKnobs({
+    sandbox: curSandbox,
+    approvalPolicy: curApproval,
+    approvalsReviewer: curReviewer,
+  });
 
   // 可选模型：内置 OpenAI 用模型目录，自定义提供商用手填的 id 列表。
   const providerModels = useMemo(
@@ -148,13 +159,17 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     await sendMessage(t, input.length ? input : undefined);
   };
 
-  const onSandbox = async (v: string) => {
-    if (conv) await updateConvSettings({ sandbox: v });
-    else setDraftSetting("sandbox", v);
-  };
-  const onApproval = async (v: string) => {
-    if (conv) await updateConvSettings({ approvalPolicy: v });
-    else setDraftSetting("approvalPolicy", v);
+  const onPermission = async (key: PermissionPresetKey) => {
+    if (isDangerousPreset(key) && !window.confirm(DANGER_CONFIRM)) return;
+    const knobs = resolveKnobs({ key });
+    if (conv) {
+      await updateConvSettings({ permissionPreset: key, ...knobs });
+    } else {
+      setDraftSetting("permissionPreset", key);
+      setDraftSetting("sandbox", knobs.sandbox);
+      setDraftSetting("approvalPolicy", knobs.approvalPolicy);
+      setDraftSetting("approvalsReviewer", knobs.approvalsReviewer);
+    }
   };
   const onModel = async (provId: string, modelId: string) => {
     if (conv) {
@@ -373,12 +388,12 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           <IconPlus size={17} />
         </button>
 
-        {/* 权限模式：沙箱 / 审批 两级菜单（与模型菜单同一套交互） */}
+        {/* 权限模式：4 档预设的一级列表（与 dsh 同一套档位） */}
         <PermissionMenu
           sandbox={curSandbox}
           approval={curApproval}
-          onPickSandbox={(v) => void onSandbox(v)}
-          onPickApproval={(v) => void onApproval(v)}
+          reviewer={curReviewer}
+          onPick={(k) => void onPermission(k)}
         />
 
         {/* Plan 模式（逐轮开关，在输入框工具条内，对齐 ccweb 把模式放工具条的做法） */}
@@ -477,10 +492,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         {card}
 
         <div className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-faint">
-          <span className="truncate">
-            沙箱 {sandboxShort(curSandbox)} · 审批 {approvalShort(curApproval)}
-            {curReviewer !== "user" ? " · 自动审查" : ""}
-          </span>
+          <span className="truncate">{curPreset ? `权限 ${curPreset.label}` : "权限 自定义"}</span>
           <span className="mono shrink-0">
             {(() => {
               const tu = snapshot?.tokenUsage?.tokenUsage;
@@ -523,12 +535,4 @@ interface PendingAttachment {
 function isImageFile(f: File): boolean {
   if (f.type.startsWith("image/")) return true;
   return /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(f.name);
-}
-
-function sandboxShort(s: string): string {
-  return SANDBOX_MODES.find((m) => m.value === s)?.label || s;
-}
-
-function approvalShort(s: string): string {
-  return APPROVAL_POLICIES.find((m) => m.value === s)?.label || s || "默认";
 }

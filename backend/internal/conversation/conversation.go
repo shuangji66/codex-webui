@@ -32,9 +32,12 @@ type Record struct {
 	Cwd   string `json:"cwd,omitempty"`
 
 	// 会话级偏好（发消息时透传给 thread/start 或 turn/start）。
-	Model             string `json:"model,omitempty"`
-	ModelProvider     string `json:"modelProvider,omitempty"`
-	Effort            string `json:"effort,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ModelProvider string `json:"modelProvider,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	// PermissionPreset 是权限档位（settings 的 4 档预设 key）。这是权威字段：
+	// Sandbox / ApprovalPolicy / ApprovalsReviewer 是它展开出来的三维，写入时由它推导。
+	PermissionPreset  string `json:"permissionPreset,omitempty"`
 	Sandbox           string `json:"sandbox,omitempty"`
 	ApprovalPolicy    string `json:"approvalPolicy,omitempty"`
 	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`

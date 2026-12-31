@@ -172,6 +172,25 @@ frontend/
       旧进程继续服务。面板自己的请求（`netproxy.DynamicFunc`）与 git 子进程（`gitctl.proxySource`）
       逐次现读设置，不必重启。
     - 代理空 = 直连：`ChildEnv` 会 `netproxy.StripEnv` 剔掉继承来的代理变量，不能悄悄继承宿主机代理。
+22. **权限是 4 档预设（对齐 dsh），不是两维菜单**：`settings.PermissionPresets`（后端）与
+    `frontend/src/lib/permissionPresets.ts` 是同一张表（两侧同步改）：仅可查看 / 工作区内修改 /
+    自动 / 完全权限。每档打包 `sandbox × approvalPolicy × approvalsReviewer`：
+    - 自动档 = `workspace-write + on-request + auto_review`（沙箱同「工作区内修改」，越界请求交给
+      自动审查判定，不弹窗）；完全权限档 = `danger-full-access + never`（不弹审批）；
+    - **`untrusted` 已退役**：`config.toml` 写它 codex 直接退出
+      （`approval_policy = "untrusted" is no longer supported`），协议层 `thread/start` 虽仍收，
+      界面绝不能把它当有效档位。三维对不上任何预设 → 派生态「自定义」（只展示，不可选）；
+    - 存储：设置页 `defaultPermissionPreset`、会话记录 `permissionPreset` 都是**权威字段**，
+      `sandbox / approvalPolicy / approvalsReviewer` 是它展开出来的镜像。读旧配置时按两维反推
+      （`PresetOfKnobs`），反推不出回落默认档；写入时只认 key（或三维反推得到合法档位），
+      反推不出就 400，不静默改档；
+    - 三维必须齐全下发：空串会被 codex 当枚举值报错（见坑 1），`resolveKnobs` / `resolvePermission`
+      保证不返回空字段；
+    - 切到完全权限档要二次确认（`DANGER_CONFIRM` / `isDangerousPreset`），设置页与会话菜单两处都要；
+    - 自定义模型的目录条目写 `auto_review_model_override` = 本模型 id：不写的话「自动」档审核
+      会去要 `codex-auto-review`（第三方中转不认，报 404），写成本模型就走同一个 provider。
+    - `thread/settings/updated` 推送的 `approvalPolicy` / `approvalsReviewer` 前端要读
+      （`threadState.ts`）——后端 `events.go` 是读的，前端漏读会让档位显示停在旧值。
 
 ## 4. 飞牛与双通道约定
 

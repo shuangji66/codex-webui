@@ -76,6 +76,13 @@ func customCatalogEntry(m settings.ProviderModel, priority int) map[string]any {
 	if m.DefaultEffort != "" {
 		entry["default_reasoning_level"] = m.DefaultEffort
 	}
+	// auto_review_model_override 指定「自动」档审核时用哪个模型。
+	//
+	// 不写的话 codex 用内置的 codex-auto-review 模型——但本应用设了 model_catalog_json
+	// 之后，内置目录条目还在（合并文件里保留了），可 codex-auto-review 是 visibility=hide
+	// 且第三方 provider 不一定认这个名字（实测第三方端点会 404）。写成本模型自己，
+	// 审核请求就走同一个 provider / 同一个模型，第三方中转也能用。
+	entry["auto_review_model_override"] = m.ID
 	if m.ContextWindow > 0 {
 		entry["context_window"] = m.ContextWindow
 	}

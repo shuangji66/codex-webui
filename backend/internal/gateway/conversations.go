@@ -9,6 +9,7 @@ import (
 
 	"codexwebui/backend/internal/conversation"
 	"codexwebui/backend/internal/manager"
+	"codexwebui/backend/internal/settings"
 )
 
 // handleConversations 处理会话列表与新建：
@@ -35,6 +36,7 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 			Model             string `json:"model"`
 			ModelProvider     string `json:"modelProvider"`
 			Effort            string `json:"effort"`
+			PermissionPreset  string `json:"permissionPreset"`
 			Sandbox           string `json:"sandbox"`
 			ApprovalPolicy    string `json:"approvalPolicy"`
 			ApprovalsReviewer string `json:"approvalsReviewer"`
@@ -56,14 +58,16 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 			}
 			cwd = real
 		}
+		preset := resolvePermission(body.PermissionPreset, body.Sandbox, body.ApprovalPolicy, body.ApprovalsReviewer)
 		rec := s.deps.Conversations.CreateDraft(body.Title, conversation.Record{
 			Cwd:               cwd,
 			Model:             body.Model,
 			ModelProvider:     body.ModelProvider,
 			Effort:            body.Effort,
-			Sandbox:           body.Sandbox,
-			ApprovalPolicy:    body.ApprovalPolicy,
-			ApprovalsReviewer: body.ApprovalsReviewer,
+			PermissionPreset:  preset.Key,
+			Sandbox:           preset.Sandbox,
+			ApprovalPolicy:    preset.ApprovalPolicy,
+			ApprovalsReviewer: preset.ApprovalsReviewer,
 			CollaborationMode: body.CollaborationMode,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"data": rec})
@@ -199,6 +203,7 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 			Model             *string `json:"model"`
 			ModelProvider     *string `json:"modelProvider"`
 			Effort            *string `json:"effort"`
+			PermissionPreset  *string `json:"permissionPreset"`
 			Sandbox           *string `json:"sandbox"`
 			ApprovalPolicy    *string `json:"approvalPolicy"`
 			ApprovalsReviewer *string `json:"approvalsReviewer"`
@@ -207,6 +212,39 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
 			return
+		}
+		// 权限档位：优先按 key 展开；只给了三维（老前端 / 脚本）时按三维反推 key。
+		var preset *settings.PermissionPreset
+		if body.PermissionPreset != nil {
+			p := settings.LookupPermissionPreset(*body.PermissionPreset)
+			if p == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": "未知权限档位: " + *body.PermissionPreset,
+				})
+				return
+			}
+			preset = p
+		} else if body.Sandbox != nil || body.ApprovalPolicy != nil || body.ApprovalsReviewer != nil {
+			sb := rec.Sandbox
+			if body.Sandbox != nil {
+				sb = *body.Sandbox
+			}
+			ap := rec.ApprovalPolicy
+			if body.ApprovalPolicy != nil {
+				ap = *body.ApprovalPolicy
+			}
+			rv := rec.ApprovalsReviewer
+			if body.ApprovalsReviewer != nil {
+				rv = *body.ApprovalsReviewer
+			}
+			key := settings.PresetOfKnobs(sb, ap, rv)
+			if key == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": "沙箱 / 审批 / 审查者这组取值不构成任何一档权限预设",
+				})
+				return
+			}
+			preset = settings.LookupPermissionPreset(key)
 		}
 		// provider 是 thread 级且 codex 不允许 resume 时改：
 		// "Cannot change this thread's model provider from `x` to `y` on resume."
@@ -237,14 +275,11 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 			if body.Effort != nil {
 				r.Effort = *body.Effort
 			}
-			if body.Sandbox != nil {
-				r.Sandbox = *body.Sandbox
-			}
-			if body.ApprovalPolicy != nil {
-				r.ApprovalPolicy = *body.ApprovalPolicy
-			}
-			if body.ApprovalsReviewer != nil {
-				r.ApprovalsReviewer = *body.ApprovalsReviewer
+			if preset != nil {
+				r.PermissionPreset = preset.Key
+				r.Sandbox = preset.Sandbox
+				r.ApprovalPolicy = preset.ApprovalPolicy
+				r.ApprovalsReviewer = preset.ApprovalsReviewer
 			}
 			if body.CollaborationMode != nil {
 				r.CollaborationMode = *body.CollaborationMode
@@ -350,7 +385,8 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 		// 而 thread 自己记住的提供商在 resume 后仍然生效（0.180.0 实测）。
 		if s.deps.Manager.Thread(rec.ThreadID) == nil {
 			_, err := s.deps.Manager.ResumeThread(rec.ThreadID, manager.ThreadConfig{
-				Cwd: rec.Cwd, Model: rec.Model, ApprovalPolicy: rec.ApprovalPolicy, Sandbox: rec.Sandbox,
+				Cwd: rec.Cwd, Model: rec.Model, ApprovalPolicy: rec.ApprovalPolicy,
+				ApprovalsReviewer: rec.ApprovalsReviewer, Sandbox: rec.Sandbox,
 			}, true)
 			if err != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "恢复会话失败: " + err.Error()})
@@ -498,6 +534,30 @@ func (s *Server) syncExternalThreads() {
 }
 
 type threadMeta struct{ ID string }
+
+// resolvePermission 把「档位 key 或三维」收敛成一份完整的三维预设值。
+//
+// 优先用 key（用户选的就是档位）；没给 key 时按三维反推（旧前端 / 脚本），
+// 反推不出就回落默认档。返回的字段永远齐全——空串发给 codex 会被当枚举值报错。
+func resolvePermission(presetKey, sandbox, approvalPolicy, approvalsReviewer string) settings.PermissionPreset {
+	if p := settings.LookupPermissionPreset(presetKey); p != nil {
+		return *p
+	}
+	if key := settings.PresetOfKnobs(sandbox, approvalPolicy, approvalsReviewer); key != "" {
+		if p := settings.LookupPermissionPreset(key); p != nil {
+			return *p
+		}
+	}
+	if p := settings.LookupPermissionPreset(settings.DefaultPermissionPreset); p != nil {
+		return *p
+	}
+	return settings.PermissionPreset{
+		Key:               settings.DefaultPermissionPreset,
+		Sandbox:           "workspace-write",
+		ApprovalPolicy:    "on-request",
+		ApprovalsReviewer: "user",
+	}
+}
 
 // sandboxModeToPolicy 把 SandboxMode 字符串转成 turn 级 SandboxPolicy 联合体。
 func sandboxModeToPolicy(mode string) map[string]any {

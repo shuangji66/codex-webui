@@ -143,27 +143,45 @@ codex：`thread/start` **不接受客户端指定 id**，id 由 codex 生成（U
 
 ## 4. 权限与沙箱（参考 DSH）
 
-### 4.1 两维模型
+### 4.1 三维模型 → 4 档预设（对齐 DSH）
 
-codex 的权限是 **`sandbox` × `approvalPolicy`** 两维，不是 claude 的一维 `--permission-mode`。
+codex 的权限底层是 **`sandbox` × `approvalPolicy` × `approvalsReviewer`** 三维，不是 claude 的
+一维 `--permission-mode`。
 
 | 维度 | 取值 |
 |---|---|
 | `sandbox` / `SandboxMode` | `read-only` / `workspace-write` / `danger-full-access` |
-| `approvalPolicy` / `AskForApproval` | `untrusted` / `on-request` / `never` / `granular{mcp_elicitations, rules, sandbox_approval, request_permissions, skill_approval}` |
-| `approvalsReviewer` | `user` / `auto_review` / `guardian_subagent` |
+| `approvalPolicy` / `AskForApproval` | `on-request` / `never` / `granular{mcp_elicitations, rules, sandbox_approval, request_permissions, skill_approval}`（`untrusted` 已退役，写进 config 会让 codex 退出） |
+| `approvalsReviewer` | `user` / `auto_review`（`guardian_subagent` 是兼容别名） |
+
+**本应用的界面层做降维**：三维打包成 4 档预设（与 DSH 的 `dsh-permission-presets` 同一做法，
+命名也一致）——仅可查看 / 工作区内修改 / 自动 / 完全权限：
+
+| 档位 | sandbox | approvalPolicy | approvalsReviewer | 说明 |
+|---|---|---|---|---|
+| 仅可查看 | `read-only` | `on-request` | `user` | 只读；改文件或联网都要审批 |
+| 工作区内修改 | `workspace-write` | `on-request` | `user` | 工作区内可写可跑命令；越界或联网才审批 |
+| 自动 | `workspace-write` | `on-request` | `auto_review` | 同工作区内修改，越界请求交给自动审查判定，不弹窗 |
+| 完全权限 | `danger-full-access` | `never` | `user` | 不受沙箱限制、不弹审批 |
+
+- **不含「自定义」档**：那是三维对不上任何预设时的派生态（旧数据 / 手改配置），只展示不可选。
+- 权威字段是 key（`settings.DefaultPermissionPreset`、`conversation.Record.PermissionPreset`），
+  三维是它展开出来的镜像；下发时仍然按三维分别发（协议层没有预设字段）。
+- 与 codex 官方 TUI 的 5 个 `/permissions` 预设（Read Only / Ask for approval / Approve for me /
+  Full Access / Custom）对应关系：本应用的「自动」= 官方的 Approve for me（`approvalsReviewer: auto_review`）。
 
 **和 DSH 对照**：DSH 的 `SandboxMode` 也是这三个词（逐字相同）、DSH 的审批策略是
-`ask` | `never`（两个值，大概对应 codex 的 `on-request` / `never`），DSH 有预设层
-（`dsh-permission-presets` 把两维打包成一维选择器 + 派生 `custom` 状态），codex 没有预设层
-（两维自由组合），但有 `permissionProfile/list`（`config.toml` 的 `[permissions.<id>]` 命名 profile）。
+`ask` | `never`（对应 codex 的 `on-request` / `never`），DSH 的 Auto 档是实验插件（`danger-full-access +
+ask` + 独立模型审查），codex 的 `auto_review` 是内置审批者（沙箱仍是 `workspace-write`）。
 
-**codex 比 DSH 多的**：`untrusted` / `granular` 两档；`networkAccess` 维度
+**codex 比 DSH 多的**：`granular` 审批策略、`networkAccess` 维度
 （`SandboxPolicy` 有 `networkAccess`、`externalSandbox{networkAccess}`、网络审批
 `NetworkApprovalContext{host, protocol}`、`proposedNetworkPolicyAmendments{action, host}`）。
 DSH 明确「File effects are the whole policy vocabulary」，不管网络。
 
-**DSH 比 codex 多的**：预设概念（打包 + `custom` 派生态 + 会话 pinning）。
+**自动审查的模型**：默认用内置的 `codex-auto-review`（`visibility: hide`），第三方 provider 不一定
+认这个名字 → 本应用给自定义模型的目录条目写 `auto_review_model_override` = 本模型 id，
+审核请求走同一个 provider。
 
 ### 4.2 审批：ServerRequest（服务端发请求）
 

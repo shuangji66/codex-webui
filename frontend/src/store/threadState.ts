@@ -214,6 +214,17 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
           const t = (ts.sandboxPolicy as { type?: string }).type;
           if (t) snap.meta.sandbox = sandboxPolicyTypeToMode(t);
         }
+        // 审批策略与审查者：后端 events.go 的 onSettingsUpdated 是读的，
+        // 前端不读会让「档位显示」在服务端推送 settings 后停在上一次的值。
+        if (typeof ts.approvalPolicy === "string" && ts.approvalPolicy) {
+          snap.meta.approvalPolicy = ts.approvalPolicy;
+        } else if (ts.approvalPolicy && typeof ts.approvalPolicy === "object") {
+          // granular 形态：只要展示用，统一记成 "granular"。
+          snap.meta.approvalPolicy = "granular";
+        }
+        if (typeof ts.approvalsReviewer === "string" && ts.approvalsReviewer) {
+          snap.meta.approvalsReviewer = ts.approvalsReviewer;
+        }
         if (ts.collaborationMode && typeof ts.collaborationMode === "object") {
           const m = (ts.collaborationMode as { mode?: string }).mode;
           if (m) snap.meta.collaborationMode = m;

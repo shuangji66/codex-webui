@@ -99,6 +99,8 @@ export interface Conversation {
   model?: string;
   modelProvider?: string;
   effort?: string;
+  /** 权限档位（4 档预设之一）；Sandbox / ApprovalPolicy / ApprovalsReviewer 是它的展开。 */
+  permissionPreset?: string;
   sandbox?: string;
   approvalPolicy?: string;
   approvalsReviewer?: string;
@@ -183,21 +185,3 @@ export interface SkillInfo {
   scope?: string;
   enabled: boolean;
 }
-
-// 沙箱三档 × 审批策略（design.md §4.1）。
-export const SANDBOX_MODES = [
-  { value: "read-only", label: "只读", hint: "沙箱内不能写文件" },
-  { value: "workspace-write", label: "工作区可写", hint: "只能写工作目录" },
-  { value: "danger-full-access", label: "完全访问", hint: "不受沙箱限制，慎用" },
-] as const;
-
-export const APPROVAL_POLICIES = [
-  { value: "untrusted", label: "严格询问", hint: "只有已知安全命令自动放行" },
-  { value: "on-request", label: "按需询问", hint: "模型判断越界时请求审批" },
-  { value: "never", label: "从不询问", hint: "不弹审批，直接按沙箱策略执行" },
-] as const;
-
-export const APPROVAL_REVIEWERS = [
-  { value: "user", label: "我来审批" },
-  { value: "auto_review", label: "自动审查子代理" },
-] as const;

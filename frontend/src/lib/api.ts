@@ -183,6 +183,9 @@ export interface Settings {
   defaultModel?: string;
   defaultProvider?: string;
   defaultEffort?: string;
+  /** 默认权限档位（4 档预设之一，见 lib/permissionPresets）。 */
+  defaultPermissionPreset?: string;
+  /** 旧版两维默认权限（后端由 defaultPermissionPreset 镜像出来，UI 不再直接写）。 */
   defaultSandbox?: string;
   defaultApprovalPolicy?: string;
   allowedRoots?: string[];
@@ -206,6 +209,7 @@ export interface SettingsPatch {
   defaultModel?: string;
   defaultProvider?: string;
   defaultEffort?: string;
+  defaultPermissionPreset?: string;
   defaultSandbox?: string;
   defaultApprovalPolicy?: string;
   allowedRoots?: string[];

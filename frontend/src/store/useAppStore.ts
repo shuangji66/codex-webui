@@ -30,6 +30,7 @@ import { setFnosAppName } from "../lib/fnos";
 import { pickUsableCwd } from "../lib/fsBrowse";
 import { cleanPath, workspaceFor } from "../lib/workspaces";
 import { adoptDraftRightTabsScope, dropRightTabsScope } from "../lib/rightTabs";
+import { DEFAULT_PRESET_KEY, presetByKey, resolveKnobs } from "../lib/permissionPresets";
 
 export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
 
@@ -55,8 +56,11 @@ export interface AppState {
     model: string;
     modelProvider: string;
     effort: string;
+    /** 权限档位（4 档预设之一）；下面三个是它的展开镜像，供发送时透传。 */
+    permissionPreset: string;
     sandbox: string;
     approvalPolicy: string;
+    approvalsReviewer: string;
     planMode: boolean;
   };
   // 模型 / 提供商
@@ -175,8 +179,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     model: "",
     modelProvider: "",
     effort: "",
+    permissionPreset: "workspace-write",
     sandbox: "workspace-write",
     approvalPolicy: "on-request",
+    approvalsReviewer: "user",
     planMode: false,
   },
 
@@ -215,19 +221,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         const fallback = pickUsableCwd(st.defaultCwd);
         if (fallback) await get().setCurrentWorkspace(fallback);
       }
-      set((s) => ({
-        draftSettings: {
-          model: saved?.model || st.defaultModel || "",
-          modelProvider: saved?.modelProvider || "",
-          effort: saved?.effort || st.defaultEffort || "",
-          sandbox: saved?.sandbox || st.defaultSandbox || s.draftSettings.sandbox,
-          approvalPolicy:
-            saved?.approvalPolicy || st.defaultApprovalPolicy || s.draftSettings.approvalPolicy,
-          // Plan 是**逐轮**开关，不跨刷新保留：恢复上次的「开」会让用户下次开聊时
-          // 莫名其妙停在 Plan 模式里（每轮默认关，要规划时手动点一下）。
-          planMode: false,
-        },
-      }));
+      set(() => {
+        // 权限档位：上次选的（localStorage）> 设置页的默认档位 > 内置默认。
+        // 三维始终由档位展开，不各自独立回落（避免「档位是 A、三维是 B」的错位）。
+        const preset = presetByKey(saved?.permissionPreset || st.defaultPermissionPreset);
+        const knobs = resolveKnobs({ key: preset?.key || saved?.permissionPreset || st.defaultPermissionPreset });
+        return {
+          draftSettings: {
+            model: saved?.model || st.defaultModel || "",
+            modelProvider: saved?.modelProvider || "",
+            effort: saved?.effort || st.defaultEffort || "",
+            permissionPreset: preset?.key || DEFAULT_PRESET_KEY,
+            sandbox: knobs.sandbox,
+            approvalPolicy: knobs.approvalPolicy,
+            approvalsReviewer: knobs.approvalsReviewer,
+            // Plan 是**逐轮**开关，不跨刷新保留：恢复上次的「开」会让用户下次开聊时
+            // 莫名其妙停在 Plan 模式里（每轮默认关，要规划时手动点一下）。
+            planMode: false,
+          },
+        };
+      });
     } catch {
       // 设置读不到不阻塞
     }
@@ -436,8 +449,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           model: d.model,
           modelProvider: d.modelProvider,
           effort: d.effort,
+          permissionPreset: d.permissionPreset,
           sandbox: d.sandbox,
           approvalPolicy: d.approvalPolicy,
+          approvalsReviewer: d.approvalsReviewer,
           // Plan 模式是逐轮的（collaborationMode 会延续到后续轮次），不写进会话记录。
         });
         convId = res.data.id;

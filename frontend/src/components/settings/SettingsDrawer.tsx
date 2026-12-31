@@ -43,7 +43,13 @@ import {
   IconSliders,
   IconTerminal,
 } from "../common/Icons";
-import { SANDBOX_MODES, APPROVAL_POLICIES } from "../../transport/types";
+import {
+  DANGER_CONFIRM,
+  DEFAULT_PRESET_KEY,
+  PERMISSION_PRESETS,
+  isDangerousPreset,
+  type PermissionPresetKey,
+} from "../../lib/permissionPresets";
 import {
   COLLAPSE_TIMINGS,
   FOLDED_REPLIES,
@@ -273,27 +279,18 @@ function GeneralPane() {
       >
         {st && (
           <SettingRows>
-            <SettingRow title="默认沙箱" desc="read-only / workspace-write / danger-full-access。">
+            <SettingRow title="默认权限档位" desc="仅可查看 / 工作区内修改 / 自动 / 完全权限。">
               <select
-                value={st.defaultSandbox || "workspace-write"}
-                onChange={(e) => void saveServer({ defaultSandbox: e.target.value })}
+                value={st.defaultPermissionPreset || DEFAULT_PRESET_KEY}
+                onChange={(e) => {
+                  const key = e.target.value;
+                  if (isDangerousPreset(key as PermissionPresetKey) && !window.confirm(DANGER_CONFIRM)) return;
+                  void saveServer({ defaultPermissionPreset: key });
+                }}
                 className={`${SETTINGS_INPUT} h-8`}
               >
-                {SANDBOX_MODES.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </SettingRow>
-            <SettingRow title="默认审批策略" desc="untrusted / on-request / never。">
-              <select
-                value={st.defaultApprovalPolicy || "on-request"}
-                onChange={(e) => void saveServer({ defaultApprovalPolicy: e.target.value })}
-                className={`${SETTINGS_INPUT} h-8`}
-              >
-                {APPROVAL_POLICIES.map((p) => (
-                  <option key={p.value} value={p.value}>
+                {PERMISSION_PRESETS.map((p) => (
+                  <option key={p.key} value={p.key}>
                     {p.label}
                   </option>
                 ))}
