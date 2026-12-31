@@ -50,3 +50,29 @@ func TestChildEnvSetsCodexHomeAndPrependsPath(t *testing.T) {
 		t.Fatalf("codex bin 目录未放到 PATH 最前: %s", joined)
 	}
 }
+
+// 回归：ChildEnv 曾把父进程环境整个丢掉（只剩 CODEX_HOME / PATH / HOME 三项），
+// 导致 codex 子进程拿不到 HTTPS_PROXY（设备码登录 403）与 CODEX_API_KEY 等变量。
+func TestChildEnvKeepsParentEnv(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("CODEX_API_KEY", "keep-me")
+	env := ChildEnv("/writable/codex-home", "/opt/codex/0.180.0/bin/codex")
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{"HTTPS_PROXY=http://127.0.0.1:7890", "CODEX_API_KEY=keep-me"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("父进程环境变量 %s 丢了: %s", want, joined)
+		}
+	}
+	// 同名变量不能出现两次（否则子进程取值取决于顺序）。
+	for _, key := range []string{"CODEX_HOME=", "PATH=", "HOME="} {
+		n := 0
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key) {
+				n++
+			}
+		}
+		if n > 1 {
+			t.Fatalf("%s 出现了 %d 次: %s", key, n, joined)
+		}
+	}
+}

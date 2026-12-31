@@ -65,28 +65,26 @@ func ensureWritableDir(dir string) error {
 }
 
 // ChildEnv 构造传给 codex 子进程的环境变量：
+//   - **保留父进程的其余环境**（代理 HTTP(S)_PROXY、LANG、CODEX_API_KEY 等）；
 //   - 设置 CODEX_HOME 为可写目录；
 //   - 把 codexBinDir（托管 codex 所在的 bin 目录）放到 PATH 最前（让它自己调 rg / 子命令时能找到）；
-//   - 剔除父进程里可能残留的其它包的环境（不动 CODEX_API_KEY 等正常变量）。
+//   - HOME 指向不存在的目录时改指到 codexHome 的父目录（避免 codex 内部读 ~/.config 失败）。
+//
+// 注意：这里曾经只输出 CODEX_HOME / PATH / HOME 三项、把父进程环境整个丢掉——
+// 结果是 codex 子进程没有 HTTPS_PROXY，设备码登录（auth.openai.com）直接 403。
 func ChildEnv(codexHome, codexBin string) []string {
-	env := filterEnv(os.Environ(), "CODEX_HOME")
-	out := make([]string, 0, len(env)+4)
+	// 三项覆盖值单独追加，先剔除父进程里的同名项，避免重复。
+	out := filterEnv(os.Environ(), "CODEX_HOME", "PATH", "HOME")
 	out = append(out, "CODEX_HOME="+codexHome)
+	path := os.Getenv("PATH")
 	if codexBin != "" {
-		out = append(out, "PATH="+filepath.Dir(codexBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	} else {
-		out = append(out, "PATH="+os.Getenv("PATH"))
+		path = filepath.Dir(codexBin) + string(os.PathListSeparator) + path
 	}
-	// HOME 若指向不存在的目录，也一并指到 codexHome（避免 codex 内部读 ~/.config 失败）。
+	out = append(out, "PATH="+path)
 	home := os.Getenv("HOME")
-	homeOK := false
-	if home != "" {
-		if st, err := os.Stat(home); err == nil && st.IsDir() {
-			homeOK = true
-		}
-	}
-	if !homeOK {
-		out = filterEnv(out, "HOME")
+	if st, err := os.Stat(home); home != "" && err == nil && st.IsDir() {
+		out = append(out, "HOME="+home)
+	} else {
 		out = append(out, "HOME="+filepath.Dir(codexHome))
 	}
 	return out

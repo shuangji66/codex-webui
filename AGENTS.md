@@ -87,6 +87,9 @@ frontend/
    codex 默认 `$HOME/.codex` 建 SQLite 失败直接退出（同时 stderr 打 `PATH aliases: Permission denied`）。
    所有拉起 codex 子进程的地方（`main.go` 的 manager EnvProvider、`codex_api.go` 的 login）必须走
    `codexenv.ResolveHome` + `codexenv.ChildEnv` 保证 CODEX_HOME 真实可写。
+   **`ChildEnv` 必须保留父进程的其余环境**：曾经写成「只输出 CODEX_HOME / PATH / HOME 三项」，
+   结果 codex 子进程没有 `HTTPS_PROXY`（设备码登录 auth.openai.com 直接 403）、也没有 `CODEX_API_KEY`
+   与 `LANG`——`/proc/<codex pid>/environ` 里只有 3 项。改它时用 `TestChildEnvKeepsParentEnv` 兜底。
 10. **`Not logged in` 误判**：判断登录状态不能 `Contains("logged in")`（会把 `Not logged in` 判成真），
     必须先排除 `not logged in`；`cleanCodexOutput` 顺带过滤 stderr 的 PATH aliases WARNING 行。
 11. **Restart 必须「先起新再关旧」**：直接杀掉旧进程再拉起新二进制，一旦新版本起不来服务就永久离线。
