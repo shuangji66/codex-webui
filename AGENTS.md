@@ -146,6 +146,19 @@ frontend/
     - `account/login/completed` 通知**没有 threadId**，`manager.OnNotification` 会丢弃它（只按 threadId 分派），
       所以前端登录后靠轮询 `/api/codex/login-status` 感知完成，不要等通知。
     - `account/rateLimits/read` 需要 ChatGPT 账号；API Key 登录时报 `codex account authentication required`。
+18. **Plan 是逐轮的，`collaborationMode` 会延续到后续轮次**（0.180.0 实测）：
+    `turn/start` 带 `collaborationMode:{mode:"plan",settings:{model}}` 后，下一轮**不传**该字段时
+    codex 仍按 plan 跑（rollout 的 `world_state` / `turn_context` 逐轮继承）。所以每轮必须**显式**
+    发 `mode:"plan"` 或 `mode:"default"`（`buildTurnConfig` 两个分支都发），只发「开」不发「关」
+    会让用户关掉 Plan 后下一轮还是 Plan。`settings.model` 是协议必填（空串会被拒），
+    未指定时回落 thread 当前模型。Plan 开关不进会话记录、不写 localStorage（逐轮参数）。
+19. **附件只认服务器路径，不收字节**（0.180.0 实测）：`turn/start.input` 是 `UserInput` 联合体，
+    图片是 `localImage{path}`、文件引用是 `mention{name,path}`、技能是 `skill{name,path}`。
+    浏览器选中的文件必须先 `POST /api/attachments/upload`（原始字节，落到 `<dataDir>/uploads/`，
+    文件名带内容 sha256 前缀避免同名覆盖）再拿返回的绝对路径当输入项。技能走 `/api/skills`
+    （`skills/list` 拍平）；`mention` 的 `path` 是文件路径，正文里 `@` 只是文本，不构成引用。
+20. **会话页没有工作区选择器**：cwd 在 thread 建好后绑定，改它没有意义（后端 `/settings` 虽还
+    接受 `cwd`，但 UI 不再暴露）。工作区胶囊只在草稿页；Plan 在输入框工具条里（逐轮可切）。
 
 ## 4. 飞牛与双通道约定
 

@@ -5,6 +5,7 @@ import type {
   ProviderListResponse,
   Snapshot,
   Turn,
+  TurnInputItem,
   WorkspaceEntry,
 } from "../transport/types";
 import {
@@ -50,6 +51,7 @@ export interface AppState {
   draftSettings: {
     model: string;
     modelProvider: string;
+    effort: string;
     sandbox: string;
     approvalPolicy: string;
     planMode: boolean;
@@ -81,7 +83,8 @@ export interface AppState {
   openConversation: (id: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
-  sendMessage: (text: string) => Promise<void>;
+  /** 发送一条消息（可带结构化输入项：图片 / 技能）。 */
+  sendMessage: (text: string, input?: TurnInputItem[]) => Promise<void>;
   interrupt: () => Promise<void>;
   resolveApproval: (requestId: string, result: unknown, error?: string) => Promise<void>;
   updateConversationSettings: (patch: Partial<Conversation>) => Promise<void>;
@@ -163,6 +166,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   draftSettings: {
     model: "",
     modelProvider: "",
+    effort: "",
     sandbox: "workspace-write",
     approvalPolicy: "on-request",
     planMode: false,
@@ -208,10 +212,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         draftSettings: {
           model: saved?.model || st.defaultModel || "",
           modelProvider: saved?.modelProvider || "",
+          effort: saved?.effort || st.defaultEffort || "",
           sandbox: saved?.sandbox || st.defaultSandbox || s.draftSettings.sandbox,
           approvalPolicy:
             saved?.approvalPolicy || st.defaultApprovalPolicy || s.draftSettings.approvalPolicy,
-          planMode: saved?.planMode ?? false,
+          // Plan 是**逐轮**开关，不跨刷新保留：恢复上次的「开」会让用户下次开聊时
+          // 莫名其妙停在 Plan 模式里（每轮默认关，要规划时手动点一下）。
+          planMode: false,
         },
       }));
     } catch {
@@ -357,7 +364,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  sendMessage: async (text: string) => {
+  sendMessage: async (text: string, input?: TurnInputItem[]) => {
     const s = get();
     let convId = s.activeConversationId;
 
@@ -370,9 +377,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           cwd: s.currentWorkspace,
           model: d.model,
           modelProvider: d.modelProvider,
+          effort: d.effort,
           sandbox: d.sandbox,
           approvalPolicy: d.approvalPolicy,
-          collaborationMode: d.planMode ? "plan" : "",
+          // Plan 模式是逐轮的（collaborationMode 会延续到后续轮次），不写进会话记录。
         });
         convId = res.data.id;
         set((st) => ({
@@ -384,12 +392,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         writeActiveKey(convId);
       }
 
-      // Plan 模式：草稿页看 draftSettings.planMode，已有会话看记录里的 collaborationMode
-      //（两者都由后端按会话记录 / plan 布尔推导，前端不拼 CollaborationMode 联合体，
-      //  免得 settings.model 传空串踩协议必填字段）。
-      const planMode = get().draftSettings.planMode;
-      const body: Record<string, unknown> = { text };
-      if (planMode) body.plan = true;
+      // Plan 模式逐轮生效：每轮都显式发 plan 布尔（true/false），后端据此组
+      // collaborationMode。不能只发 true——这个字段会延续到后续轮次，关掉时必须显式发
+      // mode:"default"（0.180.0 实测）。
+      const body: Record<string, unknown> = { text, plan: get().draftSettings.planMode };
+      if (input && input.length > 0) body.input = input;
 
       const res = await apiPost<SendResp>(`/api/conversation/${encodeURIComponent(convId!)}/send`, body);
       set((st) => {
@@ -477,8 +484,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   setDraftSetting: (k, v) => {
     set((s) => {
       const draftSettings = { ...s.draftSettings, [k]: v };
+      // planMode 是逐轮开关，不持久化（下次打开默认关）。
+      const { planMode: _planMode, ...persisted } = draftSettings;
+      void _planMode;
       try {
-        localStorage.setItem(PREF_KEY, JSON.stringify(draftSettings));
+        localStorage.setItem(PREF_KEY, JSON.stringify(persisted));
       } catch {
         // ignore
       }

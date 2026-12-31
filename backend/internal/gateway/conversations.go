@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -249,11 +250,31 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var body struct {
-		Text              string `json:"text"`
-		Plan              bool   `json:"plan,omitempty"` // true 表示本轮进 Plan 模式
-		CollaborationMode any    `json:"collaborationMode,omitempty"`
+		Text string `json:"text"`
+		// Input 是 turn/start 的结构化输入项（text / localImage / skill / mention）。
+		// 传了它就按它发（Text 仍用于标题推导与「不能为空」校验）；不传时用 Text 拼一个 text 项。
+		Input []any `json:"input,omitempty"`
+		// Plan 是「本轮是否进 Plan 模式」（逐轮开关，nil = 沿用会话记录里的设置）。
+		// 不能只表达「开启」：collaborationMode 会延续到后续轮次，关掉时必须显式发
+		// mode:"default"，否则下一轮仍是 plan（0.180.0 实测）。
+		Plan              *bool `json:"plan,omitempty"`
+		CollaborationMode any   `json:"collaborationMode,omitempty"`
 	}
-	if err := readJSON(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
+	if err := readJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
+		return
+	}
+	// 允许只发图片 / skill 不带正文：输入项里有非 text 项也算有效消息。
+	hasNonText := false
+	for _, it := range body.Input {
+		if m, ok := it.(map[string]any); ok {
+			if t, _ := m["type"].(string); t != "" && t != "text" {
+				hasNonText = true
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(body.Text) == "" && !hasNonText {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "text 不能为空"})
 		return
 	}
@@ -300,45 +321,15 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 	}
 
 	// 2. 组 turn/start 参数。
-	cfg := manager.TurnConfig{
-		Input:             []any{map[string]any{"type": "text", "text": body.Text}},
-		Model:             rec.Model,
-		Effort:            rec.Effort,
-		ApprovalPolicy:    rec.ApprovalPolicy,
-		ApprovalsReviewer: rec.ApprovalsReviewer,
+	threadModel := ""
+	if th := s.deps.Manager.Thread(rec.ThreadID); th != nil {
+		threadModel = th.Meta().Model
 	}
-	// sandbox 是 mode（thread 级默认），turn 级传 sandboxPolicy（联合体）。
-	if rec.Sandbox != "" {
-		cfg.SandboxPolicy = sandboxModeToPolicy(rec.Sandbox)
+	cfg, err := buildTurnConfig(rec, body.Text, body.Input, body.Plan, body.CollaborationMode, threadModel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
-	// Plan 模式：collaborationMode 优先用显式传的，其次按会话设置，最后 body.Plan。
-	if body.CollaborationMode != nil {
-		cfg.CollaborationMode = body.CollaborationMode
-	} else {
-		mode := rec.CollaborationMode
-		if body.Plan {
-			mode = "plan"
-		}
-		if mode != "" && mode != "default" {
-			// CollaborationMode.settings.model 在协议里是必填字段：
-			// rec.Model 未设置时回落到 thread 当前的默认模型，不能传空串。
-			m := cfg.Model
-			if m == "" {
-				if th := s.deps.Manager.Thread(rec.ThreadID); th != nil {
-					m = th.Meta().Model
-				}
-			}
-			if m == "" {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Plan 模式需要指定模型"})
-				return
-			}
-			cfg.CollaborationMode = map[string]any{
-				"mode":     mode,
-				"settings": map[string]any{"model": m},
-			}
-		}
-	}
-
 	turnID, err := s.deps.Manager.StartTurn(rec.ThreadID, cfg)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "发送失败: " + err.Error()})
@@ -351,6 +342,79 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 		out["snapshot"] = th.Snapshot()
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// buildTurnConfig 组装 turn/start 参数（纯函数，便于单测）。
+//
+//   - 输入项：正文非空时补一个 text 项在最前，其余结构化项（localImage / skill / mention）
+//     原样带上；两者都空才报错；
+//   - Plan 逐轮：优先级 显式 collaborationMode > plan 布尔 > 会话记录里的设置。
+//     **无论开还是关都要发 collaborationMode**：这个字段会延续到后续轮次，关掉时只「不发」
+//     会让下一轮仍是 plan（0.180.0 实测 rollout 里 collaboration_mode 逐轮继承）。
+//   - collaborationMode.settings.model 在协议里必填：rec.Model 为空时回落 thread 默认模型，
+//     再没有就报错（不能让空串发出去）。
+func buildTurnConfig(
+	rec conversation.Record,
+	text string,
+	extraInput []any,
+	plan *bool,
+	collab any,
+	threadModel string,
+) (manager.TurnConfig, error) {
+	input := make([]any, 0, len(extraInput)+1)
+	if strings.TrimSpace(text) != "" {
+		input = append(input, map[string]any{"type": "text", "text": text})
+	}
+	for _, it := range extraInput {
+		if m, ok := it.(map[string]any); ok {
+			if t, _ := m["type"].(string); t == "text" {
+				continue
+			}
+		}
+		input = append(input, it)
+	}
+	if len(input) == 0 {
+		return manager.TurnConfig{}, errors.New("消息内容为空")
+	}
+
+	cfg := manager.TurnConfig{
+		Input:             input,
+		Model:             rec.Model,
+		Effort:            rec.Effort,
+		ApprovalPolicy:    rec.ApprovalPolicy,
+		ApprovalsReviewer: rec.ApprovalsReviewer,
+	}
+	// sandbox 是 mode（thread 级默认），turn 级传 sandboxPolicy（联合体）。
+	if rec.Sandbox != "" {
+		cfg.SandboxPolicy = sandboxModeToPolicy(rec.Sandbox)
+	}
+
+	if collab != nil {
+		cfg.CollaborationMode = collab
+		return cfg, nil
+	}
+	mode := rec.CollaborationMode
+	if plan != nil {
+		mode = "default"
+		if *plan {
+			mode = "plan"
+		}
+	}
+	if mode == "" {
+		mode = "default"
+	}
+	m := cfg.Model
+	if m == "" {
+		m = threadModel
+	}
+	if m == "" {
+		return manager.TurnConfig{}, errors.New("Plan 模式需要指定模型")
+	}
+	cfg.CollaborationMode = map[string]any{
+		"mode":     mode,
+		"settings": map[string]any{"model": m},
+	}
+	return cfg, nil
 }
 
 // syncExternalThreads 把 codex thread/list 里尚未登记的 thread 补进本地记录（非阻塞、尽力而为）。

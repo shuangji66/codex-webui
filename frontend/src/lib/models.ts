@@ -41,6 +41,40 @@ export function modelsForProvider(
     .map((m) => ({ id: m.id, label: m.displayName || m.id, description: m.description }));
 }
 
+// 模型选择器的「提供商 + 模型」融合候选（输入框的模型菜单用）。
+//
+// 模型菜单是**一个**入口：一级页里按提供商分组列出模型，选中即同时定下提供商与模型
+// （provider 在草稿页可换；已建 thread 的会话 provider 锁定，只列当前提供商的模型）。
+// 这样模型多、提供商多时仍然好找，工具条上也不必并排放两个下拉。
+export interface ModelGroup {
+  id: string;
+  name: string;
+  models: ModelOption[];
+}
+
+export function modelGroups(
+  providers: ProviderInfo[] | undefined,
+  catalog: ModelInfo[],
+  opts: { currentProviderId: string; lockProvider: boolean },
+): ModelGroup[] {
+  const list = providers ?? [];
+  const out: ModelGroup[] = [];
+  for (const p of list) {
+    if (opts.lockProvider && p.id !== opts.currentProviderId) continue;
+    const models = modelsForProvider(p.id, list, catalog);
+    if (models.length === 0) continue;
+    out.push({ id: p.id, name: p.name || p.id, models });
+  }
+  // providers 里没有 openai 条目（尚未加载 / 后端未返回）时也要给内置目录。
+  if (!opts.lockProvider || opts.currentProviderId === OPENAI_PROVIDER_ID) {
+    if (!out.some((g) => g.id === OPENAI_PROVIDER_ID)) {
+      const models = modelsForProvider(OPENAI_PROVIDER_ID, list, catalog);
+      if (models.length > 0) out.unshift({ id: OPENAI_PROVIDER_ID, name: "OpenAI", models });
+    }
+  }
+  return out;
+}
+
 // 推理档位候选项（与 codex 内置目录里的档位同口径，外加 custom 兜底）。
 export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 

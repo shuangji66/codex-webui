@@ -151,6 +151,12 @@ export type FnosPickOutcome =
   | FnosDenyReason
   | { state: "skipped"; reason: FnosAuthSkipReason };
 
+/** 多选文件的结果（`+ → 从飞牛选择` 用）。 */
+export type FnosFilesOutcome =
+  | { state: "ok"; paths: string[] }
+  | FnosDenyReason
+  | { state: "skipped"; reason: FnosAuthSkipReason };
+
 function pickedPaths(res: AuthorizeResponseLike | null | undefined): string[] {
   const data = Array.isArray(res?.data) ? res.data : [];
   return data.filter((v): v is string => typeof v === "string" && v.trim() !== "");
@@ -334,6 +340,40 @@ export async function pickFnosDir(
       sidebarGroup: ["myFiles", "external", "favorites", "team"],
     });
     return classifyPickResult(res);
+  } catch (e) {
+    return { state: "denied", reason: "message", message: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 打开飞牛文件选择器（多选文件，非目录）。 */
+export async function pickFnosFiles(
+  params: { title?: string; okText?: string; accept?: string[]; onNeedClick?: (url: string) => void } = {},
+): Promise<FnosFilesOutcome> {
+  if (!fnosInHost()) {
+    const route = await openRouteAuth("pickUserFile", {
+      accept: params.accept,
+      onNeedClick: params.onNeedClick,
+    });
+    if (route.state !== "opened") return route;
+    const r = await route.wait();
+    if (r.state !== "ok") return r;
+    const paths = r.paths.filter((p) => p.trim() !== "");
+    return paths.length > 0 ? { state: "ok", paths } : { state: "denied", reason: "cancel" };
+  }
+  const sdk = await trimReady();
+  if (!sdk) return { state: "skipped", reason: "bridge" };
+  try {
+    const res = await sdk.pickUserFile({
+      directory: false,
+      multiple: true,
+      title: params.title,
+      okText: params.okText,
+      ...(params.accept && params.accept.length > 0 ? { accept: params.accept } : {}),
+      sidebarGroup: ["myFiles", "external", "favorites", "team"],
+    });
+    const paths = pickedPaths(res);
+    if (paths.length > 0) return { state: "ok", paths };
+    return classifyDenial(res);
   } catch (e) {
     return { state: "denied", reason: "message", message: e instanceof Error ? e.message : String(e) };
   }

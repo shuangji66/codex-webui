@@ -137,6 +137,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/fs/browse", s.handleFSBrowse)
 	s.mux.HandleFunc("/api/fs/access", s.handleFSAccess)
 	s.mux.HandleFunc("/api/fs/mkdir", s.handleFSMkdir)
+	s.mux.HandleFunc("/api/attachments/upload", s.handleAttachmentUpload)
+	s.mux.HandleFunc("/api/skills", s.handleSkills)
 	s.mux.HandleFunc("/api/dirs", s.handleListDirs)
 	s.mux.HandleFunc("/api/dirs/remove", s.handleRemoveDir)
 	s.mux.HandleFunc("/api/workspaces", s.handleWorkspaces)

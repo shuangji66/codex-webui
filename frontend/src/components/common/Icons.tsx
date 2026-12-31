@@ -77,7 +77,49 @@ export const IconSettings = (p: IconProps) =>
 export const IconFolder = (p: IconProps) =>
   base(p, <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />);
 export const IconChevronRight = (p: IconProps) => base(p, <path d="M9 6l6 6-6 6" />);
+export const IconChevronLeft = (p: IconProps) => base(p, <path d="M15 6l-6 6 6 6" />);
 export const IconChevronDown = (p: IconProps) => base(p, <path d="M6 9l6 6 6-6" />);
+/** 四角星：模型菜单触发器与模型/推理档位项的图标（对齐 ccweb 的 IconSpark）。 */
+export const IconSpark = (p: IconProps) =>
+  base(p, (
+    <path d="M12 3.5c.5 4.2 2.3 6 6.5 6.5-4.2.5-6 2.3-6.5 6.5-.5-4.2-2.3-6-6.5-6.5 4.2-.5 6-2.3 6.5-6.5z" />
+  ));
+export const IconShield = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M12 3.5L19 6v5.4c0 4.3-3 7.2-7 9.1-4-1.9-7-4.8-7-9.1V6z" />
+      <path d="m9 12 2 2 4-4" />
+    </>
+  ));
+export const IconEye = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.6" />
+    </>
+  ));
+export const IconFile = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M6 3.5h7l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5a1.5 1.5 0 0 1 1-1.5z" />
+      <path d="M13 3.5V9h5" />
+    </>
+  ));
+export const IconFileText = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h4" />
+    </>
+  ));
+export const IconImage = (p: IconProps) =>
+  base(p, (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <circle cx="9" cy="10" r="1.5" />
+      <path d="m5 17 5-5 4 4 2-2 3 3" />
+    </>
+  ));
 export const IconDots = (p: IconProps) =>
   base(p, (
     <>

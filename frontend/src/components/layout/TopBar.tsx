@@ -44,11 +44,6 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
             <span className="rounded-full bg-panel px-2 py-0.5 text-[10.5px] text-muted">
               {sandboxLabel(snap?.meta.sandbox || conv.sandbox)}
             </span>
-            {(conv.collaborationMode === "plan" || snap?.meta.collaborationMode === "plan") && (
-              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-medium text-brand">
-                Plan 模式
-              </span>
-            )}
           </div>
         )}
       </div>
