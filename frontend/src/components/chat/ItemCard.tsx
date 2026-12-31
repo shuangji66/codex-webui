@@ -10,7 +10,6 @@ import {
   hookPromptText,
   imageViewPath,
   planItemText,
-  reasoningText,
   sleepView,
   str,
   subAgentActivityView,
@@ -19,20 +18,35 @@ import {
   webSearchView,
 } from "../../lib/items";
 import { Markdown } from "./Markdown";
+import { ThinkingBlock } from "./ThinkingBlock";
 
 // ItemCard 按 ThreadItem.type 分派渲染。
-export function ItemCard({ item, streamCommand }: { item: Item; streamCommand?: string }) {
+//
+// `dense` 由「过程展示」档位决定（见 lib/viewMode）：简洁 / 标准档为 true（过程项压成
+// 一行、点开看正文），详细档为 false（完整卡片、直接铺开）。正文与用户消息不受它影响。
+export function ItemCard({
+  item,
+  streamCommand,
+  dense = false,
+  streaming = false,
+}: {
+  item: Item;
+  streamCommand?: string;
+  dense?: boolean;
+  /** 这一条此刻还在流式增长（思考块据此把摘要跟着最后段落走）。 */
+  streaming?: boolean;
+}) {
   switch (item.type) {
     case "userMessage":
       return <UserMessageCard item={item} />;
     case "agentMessage":
       return <AgentMessageCard item={item} />;
     case "reasoning":
-      return <ReasoningCard item={item} />;
+      return <ThinkingBlock text={reasoningFullText(item)} dense={dense} streaming={streaming} />;
     case "commandExecution":
-      return <CommandCard item={item} streamOutput={streamCommand} />;
+      return <CommandCard item={item} streamOutput={streamCommand} dense={dense} />;
     case "fileChange":
-      return <FileChangeCard item={item} />;
+      return <FileChangeCard item={item} dense={dense} />;
     case "plan":
       return <PlanItemCard item={item} />;
     case "collabAgentToolCall":
@@ -44,7 +58,7 @@ export function ItemCard({ item, streamCommand }: { item: Item; streamCommand?: 
     case "mcpToolCall":
     case "dynamicToolCall":
     case "functionCallOutput":
-      return <GenericToolCard item={item} />;
+      return <GenericToolCard item={item} dense={dense} />;
     case "imageView":
       return <ImageViewCard item={item} />;
     case "sleep":
@@ -62,6 +76,27 @@ export function ItemCard({ item, streamCommand }: { item: Item; streamCommand?: 
     default:
       return <SimpleLine label={item.type} text="" />;
   }
+}
+
+/**
+ * reasoning item 的完整文本：summary 段与 content 段拼在一起。
+ *
+ * codex 的 reasoning 常常只有 content（推理正文）没有 summary，两者都可能是空数组；
+ * 这里统一拼成一段交给 `ThinkingBlock`（它自己按首行取摘要）。
+ */
+function reasoningFullText(item: Item): string {
+  const join = (v: unknown): string => {
+    if (!Array.isArray(v)) return "";
+    return v
+      .map((p) => {
+        if (typeof p === "string") return p;
+        if (p && typeof p === "object") return str((p as Record<string, unknown>).text);
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  };
+  return [join(item.raw.summary), join(item.raw.content)].filter(Boolean).join("\n\n");
 }
 
 function UserMessageCard({ item }: { item: Item }) {
@@ -120,30 +155,6 @@ function ProposedPlan({ text }: { text: string }) {
   );
 }
 
-function ReasoningCard({ item }: { item: Item }) {
-  const [open, setOpen] = useState(false);
-  const { summary, content } = reasoningText(item);
-  if (!summary.trim() && !content.trim()) return null;
-  return (
-    <div className="my-1.5 rounded-lg border border-line bg-panel/60">
-      <button
-        type="button"
-        className="w-full text-left px-3 py-1.5 text-xs text-muted flex items-center justify-between"
-        onClick={() => setOpen(!open)}
-      >
-        <span>思考过程</span>
-        <span>{open ? "收起 ▲" : "展开 ▼"}</span>
-      </button>
-      {open && (
-        <div className="px-3 pb-2 space-y-2 text-xs text-muted whitespace-pre-wrap break-words leading-relaxed">
-          {summary.trim() && <div>{summary}</div>}
-          {content.trim() && <div>{content}</div>}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function statusBadge(status: string, exitCode?: number): { text: string; cls: string } {
   switch (status) {
     case "inProgress":
@@ -164,11 +175,46 @@ function statusBadge(status: string, exitCode?: number): { text: string; cls: st
   }
 }
 
-function CommandCard({ item, streamOutput }: { item: Item; streamOutput?: string }) {
-  const [open, setOpen] = useState(true);
+/**
+ * 命令卡片。
+ *
+ * 紧凑档（`dense`）：一行「$ 命令 + 状态」，点开才看输出；详细档：卡片铺开、默认展开。
+ */
+function CommandCard({
+  item,
+  streamOutput,
+  dense,
+}: {
+  item: Item;
+  streamOutput?: string;
+  dense: boolean;
+}) {
+  const [open, setOpen] = useState(!dense);
   const v = commandView(item);
   const badge = statusBadge(v.status, v.exitCode);
   const out = v.output || streamOutput || "";
+
+  if (dense) {
+    return (
+      <div>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-muted hover:bg-panel-strong/60 hover:text-ink"
+        >
+          <span className="shrink-0 text-faint">$</span>
+          <code className="mono min-w-0 flex-1 truncate text-ink-2">{v.command}</code>
+          <span className={`shrink-0 text-[11px] ${badge.cls}`}>{badge.text}</span>
+        </button>
+        {open && (
+          <div className="px-2 pb-1.5 pt-1">
+            <CommandOutput cwd={v.cwd} out={out} />
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="my-2 rounded-xl border border-line bg-panel overflow-hidden">
@@ -185,20 +231,53 @@ function CommandCard({ item, streamOutput }: { item: Item; streamOutput?: string
       </button>
       {open && (out || v.cwd) && (
         <div className="border-t border-line px-3 py-2 bg-panel-strong/50">
-          {v.cwd && <div className="text-[11px] text-faint mb-1 mono">{v.cwd}</div>}
-          <pre className="mono text-xs text-ink-2 whitespace-pre-wrap break-all max-h-72 overflow-y-auto m-0">
-            {out || "(暂无输出)"}
-          </pre>
+          <CommandOutput cwd={v.cwd} out={out} />
         </div>
       )}
     </div>
   );
 }
 
-function FileChangeCard({ item }: { item: Item }) {
-  const [open, setOpen] = useState(true);
+function CommandOutput({ cwd, out }: { cwd: string; out: string }) {
+  return (
+    <>
+      {cwd && <div className="text-[11px] text-faint mb-1 mono">{cwd}</div>}
+      <pre className="mono text-xs text-ink-2 whitespace-pre-wrap break-all max-h-72 overflow-y-auto m-0">
+        {out || "(暂无输出)"}
+      </pre>
+    </>
+  );
+}
+
+function FileChangeCard({ item, dense }: { item: Item; dense: boolean }) {
+  const [open, setOpen] = useState(!dense);
   const changes = fileChangeView(item);
   const st = statusBadge(fileChangeStatus(item));
+
+  if (dense) {
+    const paths = changes.map((c) => c.path).filter(Boolean);
+    return (
+      <div>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-muted hover:bg-panel-strong/60 hover:text-ink"
+        >
+          <span className="min-w-0 flex-1 truncate text-ink-2">
+            文件修改（{changes.length}）{paths.length > 0 && <span className="ml-1 text-faint">{paths.join(", ")}</span>}
+          </span>
+          <span className={`shrink-0 text-[11px] ${st.cls}`}>{st.text}</span>
+        </button>
+        {open && (
+          <div className="px-2 pb-1.5 pt-1">
+            <FileChangeBody changes={changes} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="my-2 rounded-xl border border-line bg-panel overflow-hidden">
       <button
@@ -210,37 +289,45 @@ function FileChangeCard({ item }: { item: Item }) {
         <span className={`text-xs ${st.cls}`}>{st.text}</span>
       </button>
       {open && (
-        <div className="border-t border-line divide-y divide-line">
-          {changes.map((c, idx) => (
-            <div key={`${c.path}-${idx}`} className="px-3 py-2">
-              <div className="flex items-center gap-2 text-xs mb-1">
-                <KindBadge kind={c.kind} />
-                <span className="mono text-ink">{c.path}</span>
-                {c.movePath && <span className="text-muted mono">→ {c.movePath}</span>}
-              </div>
-              {c.diff && (
-                <pre className="mono text-[11.5px] leading-relaxed overflow-x-auto m-0 rounded bg-canvas p-2 border border-line">
-                  {c.diff.split("\n").map((line, i) => (
-                    <div
-                      key={i}
-                      className={
-                        line.startsWith("+") && !line.startsWith("+++")
-                          ? "text-ok"
-                          : line.startsWith("-") && !line.startsWith("---")
-                            ? "text-danger"
-                            : "text-muted"
-                      }
-                    >
-                      {line}
-                    </div>
-                  ))}
-                </pre>
-              )}
-            </div>
-          ))}
-          {changes.length === 0 && <div className="px-3 py-2 text-xs text-muted">暂无 diff</div>}
+        <div className="border-t border-line">
+          <FileChangeBody changes={changes} />
         </div>
       )}
+    </div>
+  );
+}
+
+function FileChangeBody({ changes }: { changes: ReturnType<typeof fileChangeView> }) {
+  return (
+    <div className="divide-y divide-line">
+      {changes.map((c, idx) => (
+        <div key={`${c.path}-${idx}`} className="px-3 py-2">
+          <div className="flex items-center gap-2 text-xs mb-1">
+            <KindBadge kind={c.kind} />
+            <span className="mono text-ink">{c.path}</span>
+            {c.movePath && <span className="text-muted mono">→ {c.movePath}</span>}
+          </div>
+          {c.diff && (
+            <pre className="mono text-[11.5px] leading-relaxed overflow-x-auto m-0 rounded bg-canvas p-2 border border-line">
+              {c.diff.split("\n").map((line, i) => (
+                <div
+                  key={i}
+                  className={
+                    line.startsWith("+") && !line.startsWith("+++")
+                      ? "text-ok"
+                      : line.startsWith("-") && !line.startsWith("---")
+                        ? "text-danger"
+                        : "text-muted"
+                  }
+                >
+                  {line}
+                </div>
+              ))}
+            </pre>
+          )}
+        </div>
+      ))}
+      {changes.length === 0 && <div className="px-3 py-2 text-xs text-muted">暂无 diff</div>}
     </div>
   );
 }
@@ -339,10 +426,35 @@ function WebSearchCard({ item }: { item: Item }) {
   );
 }
 
-function GenericToolCard({ item }: { item: Item }) {
+function GenericToolCard({ item, dense }: { item: Item; dense: boolean }) {
   const [open, setOpen] = useState(false);
   const v = genericToolView(item);
   const st = statusBadge(v.status);
+
+  if (dense) {
+    return (
+      <div>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-muted hover:bg-panel-strong/60 hover:text-ink"
+        >
+          <span className="min-w-0 flex-1 truncate text-ink-2">
+            <span className="mr-1.5 text-faint">{v.subtitle || item.type}</span>
+            {v.title}
+          </span>
+          <span className={`shrink-0 text-[11px] ${st.cls}`}>{st.text}</span>
+        </button>
+        {open && (
+          <div className="px-2 pb-1.5 pt-1">
+            <GenericToolBody v={v} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="my-1.5 rounded-lg border border-line bg-panel">
       <button
@@ -358,26 +470,34 @@ function GenericToolCard({ item }: { item: Item }) {
       </button>
       {open && (
         <div className="px-3 pb-2 border-t border-line space-y-2">
-          {v.input && (
-            <div>
-              <div className="text-[11px] text-faint mt-1">输入</div>
-              <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-all m-0 max-h-40 overflow-y-auto">
-                {v.input}
-              </pre>
-            </div>
-          )}
-          {v.output && (
-            <div>
-              <div className="text-[11px] text-faint">输出</div>
-              <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-all m-0 max-h-48 overflow-y-auto">
-                {v.output}
-              </pre>
-            </div>
-          )}
-          {v.error && <div className="text-xs text-danger">{v.error}</div>}
+          <GenericToolBody v={v} />
         </div>
       )}
     </div>
+  );
+}
+
+function GenericToolBody({ v }: { v: ReturnType<typeof genericToolView> }) {
+  return (
+    <>
+      {v.input && (
+        <div>
+          <div className="text-[11px] text-faint mt-1">输入</div>
+          <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-all m-0 max-h-40 overflow-y-auto">
+            {v.input}
+          </pre>
+        </div>
+      )}
+      {v.output && (
+        <div>
+          <div className="text-[11px] text-faint">输出</div>
+          <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-all m-0 max-h-48 overflow-y-auto">
+            {v.output}
+          </pre>
+        </div>
+      )}
+      {v.error && <div className="text-xs text-danger">{v.error}</div>}
+    </>
   );
 }
 

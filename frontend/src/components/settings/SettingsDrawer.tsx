@@ -44,6 +44,17 @@ import {
   IconTerminal,
 } from "../common/Icons";
 import { SANDBOX_MODES, APPROVAL_POLICIES } from "../../transport/types";
+import {
+  COLLAPSE_TIMINGS,
+  FOLDED_REPLIES,
+  PROCESS_VIEWS,
+  setCollapseTiming,
+  setFoldedReplies,
+  setProcessView,
+  useCollapseTiming,
+  useFoldedReplies,
+  useProcessView,
+} from "../../lib/viewMode";
 
 // SettingsDrawer 对齐 ccweb 的 SettingsDrawer 形态：
 //   - 居中弹窗（桌面 82vh / 宽 900px、圆角 16px），移动端铺满视口；
@@ -253,6 +264,8 @@ function GeneralPane() {
         </SettingRows>
       </Section>
 
+      <ProcessDisplaySection />
+
       <Section
         title="新对话默认权限与模型"
         desc="只作用于新建会话；进行中的会话在输入框工具条单独切换。"
@@ -308,6 +321,79 @@ function GeneralPane() {
         </Section>
       )}
     </SettingsPage>
+  );
+}
+
+/**
+ * 过程展示：思考过程与工具调用在对话里显示多少、什么时候收起。
+ *
+ * 这三项只存本设备（localStorage，见 lib/viewMode）——手机要挤、桌面可以宽松，
+ * 和主题同理；改完立刻生效，不必保存到后端。
+ */
+function ProcessDisplaySection() {
+  const view = useProcessView();
+  const timing = useCollapseTiming();
+  const replies = useFoldedReplies();
+
+  const viewHint =
+    view === "concise"
+      ? "连续的过程折成一行摘要（已读取文件并执行了命令），点开才看每一步。"
+      : view === "standard"
+        ? "不分组：每一步各占一行，工具操作折成一行，点开看正文。"
+        : "每一步都是完整卡片，命令、diff 与输出直接铺在对话里。";
+  const timingHint =
+    timing === "onComplete"
+      ? "一轮跑完就把这一轮的过程收进开头一行，只留正文输出。"
+      : "一轮跑完后过程仍然展开，等你发出下一条消息再收起来。";
+  const repliesHint =
+    replies === "all"
+      ? "阶段回复与最终答案都保留，只收起过程。"
+      : "被折叠的轮次只留最后一条回答，阶段回复随过程一起收起。";
+
+  return (
+    <Section title="过程展示" desc="思考过程与工具调用显示多少、什么时候收起。只作用于本机浏览器。">
+      <SettingRows>
+        <SettingRow title="展示档位" desc={viewHint}>
+          <select
+            value={view}
+            onChange={(e) => setProcessView(e.target.value as typeof view)}
+            className={`${SETTINGS_INPUT} h-8`}
+          >
+            {PROCESS_VIEWS.map((v) => (
+              <option key={v} value={v}>
+                {v === "concise" ? "简洁" : v === "standard" ? "标准" : "详细"}
+              </option>
+            ))}
+          </select>
+        </SettingRow>
+        <SettingRow title="收起时机" desc={timingHint}>
+          <select
+            value={timing}
+            onChange={(e) => setCollapseTiming(e.target.value as typeof timing)}
+            className={`${SETTINGS_INPUT} h-8`}
+          >
+            {COLLAPSE_TIMINGS.map((t) => (
+              <option key={t} value={t}>
+                {t === "onComplete" ? "完成时收起" : "下次发送时收起"}
+              </option>
+            ))}
+          </select>
+        </SettingRow>
+        <SettingRow title="收起后的回复" desc={repliesHint}>
+          <select
+            value={replies}
+            onChange={(e) => setFoldedReplies(e.target.value as typeof replies)}
+            className={`${SETTINGS_INPUT} h-8`}
+          >
+            {FOLDED_REPLIES.map((f) => (
+              <option key={f} value={f}>
+                {f === "all" ? "全部回复" : "仅最终回答"}
+              </option>
+            ))}
+          </select>
+        </SettingRow>
+      </SettingRows>
+    </Section>
   );
 }
 
