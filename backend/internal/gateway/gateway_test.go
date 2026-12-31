@@ -217,3 +217,38 @@ func TestConversationPinArchiveAndWorkspaceOrder(t *testing.T) {
 		t.Fatalf("工作区顺序没变: %v", paths)
 	}
 }
+
+// 审批回包：前端把 codex 的数字 requestId（实测是 0）原样回传时，请求体必须能解码。
+// 以前 requestId 是 string 字段，数字一来就解码失败 → 400「请求体非法」。
+func TestDecodeResolveRequestAcceptsNumericRequestID(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/thread/t-1/resolve",
+		bytes.NewBufferString(`{"requestId":0,"result":{"decision":"accept"}}`))
+	body, err := decodeResolveRequest(req)
+	if err != nil {
+		t.Fatalf("数字 requestId 不该解码失败: %v", err)
+	}
+	if body.RequestID != "0" {
+		t.Fatalf("requestId 应归一成 %q，实际 %q", "0", body.RequestID)
+	}
+	if string(body.Result) != `{"decision":"accept"}` {
+		t.Fatalf("result 透传不对: %s", body.Result)
+	}
+}
+
+// 字符串 requestId 仍然可用（向后兼容），且带引号的 JSON 字符串与裸串归一成同一个键。
+func TestDecodeResolveRequestAcceptsStringRequestID(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/thread/t-2/resolve",
+		bytes.NewBufferString(`{"requestId":"abc","result":{"decision":"accept"}}`))
+	body, err := decodeResolveRequest(req)
+	if err != nil {
+		t.Fatalf("字符串 requestId 不该解码失败: %v", err)
+	}
+	if body.RequestID != "abc" {
+		t.Fatalf("requestId 不对: %q", body.RequestID)
+	}
+
+	wsBody, err := decodeResolveRequestJSON(json.RawMessage(`{"requestId":7,"result":{"decision":"decline"}}`))
+	if err != nil || wsBody.RequestID != "7" {
+		t.Fatalf("WS 入口也应接受数字 requestId: %+v err=%v", wsBody, err)
+	}
+}

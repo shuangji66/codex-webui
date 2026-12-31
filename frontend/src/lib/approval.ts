@@ -12,15 +12,47 @@ export interface ApprovalOption {
   deny?: boolean;
 }
 
+/**
+ * 从 params.availableDecisions 里挑出允许的决策（codex 0.180.0 实测会带，schema 里没写）。
+ *
+ * 实测那条命令审批给的是 `["accept", {"acceptWithExecpolicyAmendment":{…}}, "cancel"]`
+ * ——没有 `acceptForSession`、也没有 `decline`。按它裁剪按钮，界面只留 codex 认的那几个；
+ * 老版本 / 字段缺失时返回 null，调用方按「全都给」处理（向后兼容）。
+ */
+function availableDecisions(pa: PendingApproval): Set<string> | null {
+  const raw = pa.params.availableDecisions;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out = new Set<string>();
+  for (const d of raw) {
+    if (typeof d === "string") out.add(d);
+    else if (d && typeof d === "object") {
+      const keys = Object.keys(d as Record<string, unknown>);
+      if (keys.length > 0) out.add(keys[0]);
+    }
+  }
+  return out.size > 0 ? out : null;
+}
+
 /** 按审批 method 给出可点选项（后端只负责透传 result 回包）。 */
 export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
+  const allowed = availableDecisions(pa);
+  const keep = (decision: string) => !allowed || allowed.has(decision);
   switch (pa.method) {
     case "item/commandExecution/requestApproval": {
-      const opts: ApprovalOption[] = [
-        { label: "允许一次", result: { decision: "accept" }, style: "primary" },
-        { label: "本会话都允许", hint: "后续同类命令不再询问", result: { decision: "acceptForSession" }, style: "normal", soft: true },
-      ];
-      if (pa.params.proposedExecpolicyAmendment) {
+      const opts: ApprovalOption[] = [];
+      if (keep("accept")) {
+        opts.push({ label: "允许一次", result: { decision: "accept" }, style: "primary" });
+      }
+      if (keep("acceptForSession")) {
+        opts.push({
+          label: "本会话都允许",
+          hint: "后续同类命令不再询问",
+          result: { decision: "acceptForSession" },
+          style: "normal",
+          soft: true,
+        });
+      }
+      if (keep("acceptWithExecpolicyAmendment") && pa.params.proposedExecpolicyAmendment) {
         opts.push({
           label: "永久允许规则",
           hint: "写入 execpolicy，未来匹配命令免审",
@@ -34,24 +66,35 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
           style: "normal",
         });
       }
-      opts.push(
-        { label: "拒绝", hint: "命令不执行，继续对话", result: { decision: "decline" }, style: "normal", deny: true },
-        { label: "拒绝并中断", hint: "终止本轮", result: { decision: "cancel" }, style: "danger", deny: true },
-      );
+      if (keep("decline")) {
+        opts.push({ label: "拒绝", hint: "命令不执行，继续对话", result: { decision: "decline" }, style: "normal", deny: true });
+      }
+      if (keep("cancel")) {
+        opts.push({ label: "拒绝并中断", hint: "终止本轮", result: { decision: "cancel" }, style: "danger", deny: true });
+      }
       return opts;
     }
 
-    case "item/fileChange/requestApproval":
-      return [
-        { label: "允许修改", result: { decision: "accept" }, style: "primary" },
-        { label: "本会话都允许", result: { decision: "acceptForSession" }, style: "normal", soft: true },
-        { label: "拒绝", result: { decision: "decline" }, style: "normal", deny: true },
-        { label: "拒绝并中断", result: { decision: "cancel" }, style: "danger", deny: true },
-      ];
+    case "item/fileChange/requestApproval": {
+      const opts: ApprovalOption[] = [];
+      if (keep("accept")) opts.push({ label: "允许修改", result: { decision: "accept" }, style: "primary" });
+      if (keep("acceptForSession")) {
+        opts.push({ label: "本会话都允许", result: { decision: "acceptForSession" }, style: "normal", soft: true });
+      }
+      if (keep("decline")) {
+        opts.push({ label: "拒绝", result: { decision: "decline" }, style: "normal", deny: true });
+      }
+      if (keep("cancel")) {
+        opts.push({ label: "拒绝并中断", result: { decision: "cancel" }, style: "danger", deny: true });
+      }
+      return opts;
+    }
 
-    case "item/permissions/requestApproval":
+    case "item/permissions/requestApproval": {
       // 权限升档：把模型请求的 permissions 原样授予（scope: turn 只本轮）。
-      return [
+      // 这个 method 的 availableDecisions（若带）是 grant-turn / grant-session / deny 一类，
+      // 字段名与命令审批不同——只在**明确带了这个字段**时才裁，认不出就不裁（别把按钮裁没了）。
+      const out: ApprovalOption[] = [
         {
           label: "本轮允许",
           result: { permissions: pa.params.permissions ?? {}, scope: "turn" },
@@ -71,6 +114,8 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
           deny: true,
         },
       ];
+      return out;
+    }
 
     case "mcpServer/elicitation/request":
       // MCP 表单/URL 征询：协议要求回 `{action, content}`；本应用不收表单内容，

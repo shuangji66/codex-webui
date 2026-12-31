@@ -147,7 +147,7 @@ func (t *Thread) handleRequest(id json.RawMessage, method string, params json.Ra
 	}
 
 	t.mu.Lock()
-	t.pending[string(id)] = &pa
+	t.pending[ApprovalKey(id)] = &pa
 	// 审批挂起时 thread 的 activeFlags 会带 waitingOnApproval；这里乐观地标一下，
 	// 真正的状态仍以 thread/status/changed 为准。
 	t.mu.Unlock()
@@ -167,6 +167,24 @@ func (t *Thread) Pending() []PendingApproval {
 	return out
 }
 
+// ApprovalKey 把 JSON-RPC 的 id（**可能是数字也可能是字符串**，见 RequestId schema：
+// `anyOf: string | int64`）归一成挂起表里的键。
+//
+// codex 0.180.0 实测服务端请求的 id 是数字（`{"id":0,"method":"item/...requestApproval"}`），
+// 而前端拿到的是 JSON 里的原值（`0`），回传时也会是数字。键必须两种形态都落到同一个值，
+// 否则 `pending["0"]` 与前端回传的 `0` 对不上 → 前端看到 404「该审批已不存在」。
+func ApprovalKey(id json.RawMessage) string {
+	s := strings.TrimSpace(string(id))
+	// 字符串 id 去掉外层引号：`"abc"` 与 `abc` 视为同一个键（前端传的是裸字符串）。
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		var unquoted string
+		if err := json.Unmarshal([]byte(s), &unquoted); err == nil {
+			return unquoted
+		}
+	}
+	return s
+}
+
 // Resolve 由前端回包：把决定转成 codex 要的响应格式并 Reply。
 //
 // method 是挂起请求的 method（决定响应体的形状）：
@@ -174,11 +192,15 @@ func (t *Thread) Pending() []PendingApproval {
 //   - item/fileChange/requestApproval        → {decision}
 //   - item/permissions/requestApproval       → {permissions, scope}
 //   - item/tool/requestUserInput             → {answers}
+//
+// requestID 是前端传回的 id 文本（数字 id 会以 `"0"` 这种字符串形式到达），
+// 用 ApprovalKey 归一后再查挂起表。
 func (t *Thread) Resolve(requestID string, body json.RawMessage) error {
+	key := ApprovalKey(json.RawMessage(requestID))
 	t.mu.Lock()
-	pa, ok := t.pending[requestID]
+	pa, ok := t.pending[key]
 	if ok {
-		delete(t.pending, requestID)
+		delete(t.pending, key)
 	}
 	t.mu.Unlock()
 	if !ok {
@@ -198,10 +220,11 @@ func (t *Thread) Resolve(requestID string, body json.RawMessage) error {
 
 // ResolveError 回一个错误响应（例如前端明确拒绝、或超时）。
 func (t *Thread) ResolveError(requestID string, code int, message string) error {
+	key := ApprovalKey(json.RawMessage(requestID))
 	t.mu.Lock()
-	pa, ok := t.pending[requestID]
+	pa, ok := t.pending[key]
 	if ok {
-		delete(t.pending, requestID)
+		delete(t.pending, key)
 	}
 	t.mu.Unlock()
 	if !ok {
@@ -548,7 +571,7 @@ func (t *Thread) onServerRequestResolved(params json.RawMessage) {
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
 	}
-	key := string(p.RequestID)
+	key := ApprovalKey(p.RequestID)
 	t.mu.Lock()
 	delete(t.pending, key)
 	t.mu.Unlock()

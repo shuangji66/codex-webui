@@ -9,7 +9,7 @@
 //   - 模型提问（requestUserInput）→ `AskPanel`，可收起成一行标题；**收起后进文档流**
 //     （收起就是为了先读上面那段话，留在浮层里照样把正文盖住）。
 import { useMemo, useState } from "react";
-import type { PendingApproval } from "../../transport/types";
+import { approvalKey, type PendingApproval } from "../../transport/types";
 import { isAskRequest } from "../../lib/approval";
 import { parseAskQuestions } from "../../lib/askQuestion";
 import { ApprovalPanel } from "./ApprovalPanel";
@@ -38,8 +38,9 @@ export function PendingDock({
     [pending],
   );
   const isAsk = (it: (typeof items)[number]) => it.ask.length > 0;
-  const overlay = items.filter((it) => !isAsk(it) || collapsedAsks[it.pa.requestId] !== true);
-  const collapsed = items.filter((it) => isAsk(it) && collapsedAsks[it.pa.requestId] === true);
+  const keyOf = (pa: PendingApproval) => approvalKey(pa.requestId);
+  const overlay = items.filter((it) => !isAsk(it) || collapsedAsks[keyOf(it.pa)] !== true);
+  const collapsed = items.filter((it) => isAsk(it) && collapsedAsks[keyOf(it.pa)] === true);
 
   const setCollapsed = (requestId: string, v: boolean) =>
     setCollapsedAsks((prev) => ({ ...prev, [requestId]: v }));
@@ -54,15 +55,15 @@ export function PendingDock({
               {overlay.map((it) =>
                 isAsk(it) ? (
                   <AskPanel
-                    key={it.pa.requestId}
+                    key={keyOf(it.pa)}
                     approval={it.pa}
                     collapsed={false}
-                    onToggleCollapsed={(v) => setCollapsed(it.pa.requestId, v)}
+                    onToggleCollapsed={(v) => setCollapsed(keyOf(it.pa), v)}
                     onResolve={onResolve}
                   />
                 ) : (
                   <ApprovalPanel
-                    key={it.pa.requestId}
+                    key={keyOf(it.pa)}
                     approval={it.pa}
                     onResolve={onResolve}
                     onOpenSubagent={onOpenSubagent}
@@ -79,10 +80,10 @@ export function PendingDock({
           <div className="mx-auto w-full min-w-0 max-w-[var(--chat-content-width,820px)] space-y-2">
             {collapsed.map((it) => (
               <AskPanel
-                key={it.pa.requestId}
+                key={keyOf(it.pa)}
                 approval={it.pa}
                 collapsed
-                onToggleCollapsed={(v) => setCollapsed(it.pa.requestId, v)}
+                onToggleCollapsed={(v) => setCollapsed(keyOf(it.pa), v)}
                 onResolve={onResolve}
               />
             ))}

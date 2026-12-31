@@ -443,3 +443,63 @@ func TestSubagentThreadIDsFromItems(t *testing.T) {
 		t.Fatalf("只有两个子代理相关 item 该触发回调: %v", seen)
 	}
 }
+
+// codex 0.180.0 实测服务端请求的 id 是数字（`{"id":0,...}`）：挂起表键必须与前端
+// 回传的 "0" 对得上，否则回包 404「该审批已不存在」。
+func TestApprovalNumericRequestID(t *testing.T) {
+	fs := &fakeSender{}
+	th := New("t1", fs, &fakeEmitter{})
+
+	ok := th.HandleRequest(json.RawMessage(`0`), "item/commandExecution/requestApproval", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"c1","command":"echo hi"
+	}`))
+	if !ok {
+		t.Fatal("数字 id 的审批应被接住")
+	}
+	if th.PendingCount() != 1 {
+		t.Fatalf("应挂起 1 条，实际 %d", th.PendingCount())
+	}
+	// 前端回传的是字符串 "0"。
+	if err := th.Resolve("0", json.RawMessage(`{"decision":"accept"}`)); err != nil {
+		t.Fatalf("Resolve 失败: %v", err)
+	}
+	if len(fs.replies) != 1 || string(fs.replies[0]) != "0" {
+		t.Fatalf("回包 id 应原样是数字 0，实际: %v", fs.replies)
+	}
+	if th.PendingCount() != 0 {
+		t.Fatalf("回包后应清空，实际 %d", th.PendingCount())
+	}
+}
+
+func TestApprovalKeyNormalizesStringAndNumber(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`0`, "0"},
+		{`77`, "77"},
+		{`"abc"`, "abc"},
+		{`abc`, "abc"},
+		{`"0"`, "0"},
+	}
+	for _, c := range cases {
+		if got := ApprovalKey(json.RawMessage(c.in)); got != c.want {
+			t.Errorf("ApprovalKey(%s) = %q，期望 %q", c.in, got, c.want)
+		}
+	}
+}
+
+// serverRequest/resolved 的 requestId 也可能是数字，同样要能清掉挂起。
+func TestServerRequestResolvedNumericID(t *testing.T) {
+	th := New("t1", &fakeSender{}, &fakeEmitter{})
+	th.HandleRequest(json.RawMessage(`0`), "item/fileChange/requestApproval", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"f1"
+	}`))
+	if th.PendingCount() != 1 {
+		t.Fatal("应挂起")
+	}
+	th.HandleNotification("serverRequest/resolved", json.RawMessage(`{"threadId":"t1","requestId":0}`))
+	if th.PendingCount() != 0 {
+		t.Fatal("serverRequest/resolved（数字 id）后应清空")
+	}
+}
