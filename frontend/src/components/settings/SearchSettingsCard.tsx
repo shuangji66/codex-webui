@@ -1,13 +1,11 @@
 // 内置搜索卡片（MCP 页「内置 MCP」页签下的折叠卡，对齐 ccweb SearchSettings）。
 //
-// 后端数据走 `/api/search*`（配置）与 `/api/mcp`（codexwebui-web 的 enabled 状态）；
-// 启停开关放在折叠按钮外的 actions 里（Switch 自带 stopPropagation 不冒泡？—— 见
-// Switch.tsx：onClick 直接触发，这里外层包一层 onClick stopPropagation 防折叠）。
+// 后端数据走 `/api/search*`（配置）。这里只负责搜索本身的参数配置，
+// 启停 / 探测统一在「已添加 MCP」列表里做（与 ccweb 的分工一致）。
 import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "../../lib/api";
 import { Button } from "../common/Button";
 import { Collapsible } from "../common/Collapsible";
-import { Switch } from "../common/Switch";
 import { SETTINGS_INPUT } from "../common/Section";
 
 interface SearchStatus {
@@ -40,15 +38,7 @@ const SEARCH_MARKETS = [
   { value: "pt-BR", label: "葡语（pt-BR）" },
 ];
 
-export function SearchSettingsCard({
-  enabled,
-  busy,
-  onToggleEnabled,
-}: {
-  enabled: boolean;
-  busy: boolean;
-  onToggleEnabled: (next: boolean) => void;
-}) {
+export function SearchSettingsCard() {
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [base, setBase] = useState("");
   const [key, setKey] = useState("");
@@ -85,7 +75,7 @@ export function SearchSettingsCard({
       const st = await apiPost<SearchStatus>("/api/search/config", payload);
       applyStatus(st);
       setKey("");
-      setSavedNote(st.disabled ? "已保存（服务当前处于停用状态）" : "已保存，立即生效");
+      setSavedNote("已保存，立即生效");
       setTimeout(() => setSavedNote(null), 3000);
     } catch (e) {
       setError((e as Error).message);
@@ -106,23 +96,10 @@ export function SearchSettingsCard({
     }
   };
 
-  const summary = !enabled
-    ? "已停用"
-    : status?.search_api_key_set
-      ? "DeepSeek 搜索"
-      : "免费引擎兜底";
+  const summary = status?.search_api_key_set ? "DeepSeek 搜索" : "免费引擎兜底";
 
   return (
-    <Collapsible
-      title={`内置搜索（${status?.server_name ?? "codexwebui-web"}）`}
-      summary={summary}
-      tone="muted"
-      actions={
-        <span onClick={(e) => e.stopPropagation()}>
-          <Switch checked={enabled} disabled={busy} label="启用内置搜索" onChange={onToggleEnabled} />
-        </span>
-      }
-    >
+    <Collapsible title={`内置搜索（${status?.server_name ?? "codexwebui-web"}）`} summary={summary} tone="muted">
       <div className="space-y-3 text-[12px]">
         <p className="text-[11px] leading-relaxed text-muted">
           提供 web_search（搜索）与 web_fetch（网页抓取）工具，工具卡与结果直接显示在对话里。优先走 DeepSeek 搜索/抓取 API（有模型向摘要）；没填密钥或调用失败时自动降级到免费引擎（DuckDuckGo / Bing）与直连抓取。
