@@ -10,6 +10,7 @@ import { LoginGate } from "./components/settings/LoginGate";
 import { SettingsDrawer, type SettingsTabKey } from "./components/settings/SettingsDrawer";
 import { DirSettingsPage } from "./components/settings/DirSettingsPage";
 import { HooksPage, SkillsPage } from "./components/settings/FeaturePages";
+import { HistoryPage } from "./components/settings/HistoryPage";
 import { McpPage } from "./components/settings/McpPage";
 import { ModelsPage } from "./components/settings/ModelsPage";
 import { BrandMark } from "./components/common/Icons";
@@ -162,6 +163,11 @@ export function App() {
             {view === "hooks" && (
               <FeaturePageShell>
                 <HooksPage />
+              </FeaturePageShell>
+            )}
+            {view === "history" && (
+              <FeaturePageShell>
+                <HistoryPage />
               </FeaturePageShell>
             )}
             {view === "dirs" && <DirSettingsPage />}

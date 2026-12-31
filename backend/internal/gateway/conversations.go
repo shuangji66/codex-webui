@@ -112,7 +112,17 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, out)
 		case http.MethodDelete:
+			// 连 codex 侧的 thread 一起删（rollout 文件 + state DB 行）：只删本地映射表
+			// 会留下一份孤儿 thread，下次 syncExternalThreads 又把它补回侧栏（删了又回来）。
+			//
+			// 删不掉的两种情况都容忍：
+			//   - 没跑过 turn 的 thread（`no rollout found for thread id`，坑 3 同类）——
+			//     它只活在内存里，unsubscribe 掉即可；
+			//   - app-server 未启动 / 连接断开——本地记录照删。
+			// 所以这里**先删 thread 再退订**（thread/delete 本身会把 thread 从 loaded 移除），
+			// 失败一律忽略，最终以本地记录删掉为准。
 			if rec.ThreadID != "" {
+				_ = s.deps.Manager.DeleteThread(rec.ThreadID)
 				_ = s.deps.Manager.Unsubscribe(rec.ThreadID)
 			}
 			// 这条对话拥有的终端也一起结束（终端按对话归属，删除后不该留下无主 shell）。

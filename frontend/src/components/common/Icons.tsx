@@ -276,6 +276,9 @@ export const IconPencil = (p: IconProps) =>
       <path d="m13.5 6.5 3 3" />
     </>
   ));
+/** 名称 / 文字排序：一个字母 T（对齐 ccweb 的 IconType）。 */
+export const IconType = (p: IconProps) =>
+  base(p, <path d="M4 6h16M12 6v13M8 19h8" />);
 
 /** 更多（三点，横排）。 */
 export const IconMore = (p: IconProps) =>
