@@ -141,7 +141,7 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       const delta = (d.delta as string) || "";
       if (!itemId) return state;
       const snap = structuredClone(state.snapshot);
-      applyDeltaToSnapshot(snap, itemId, kindOfDelta, delta);
+      applyDeltaToSnapshot(snap, itemId, kindOfDelta, delta, d as DeltaMeta);
       return { snapshot: snap, pending: state.pending };
     }
 
@@ -257,7 +257,19 @@ function findItem(turns: Turn[], itemId: string): Item | undefined {
 
 // applyDeltaToSnapshot 把 delta 叠到 item.raw 对应字段上。
 // 注意：item 还没在 turns 里（item/started 未达）时创建占位 item，避免丢字。
-function applyDeltaToSnapshot(snap: Snapshot, itemId: string, kind: string, delta: string) {
+// meta 带 reasoning 的 contentIndex / summaryIndex（codex 一个 reasoning item 可有多段）。
+interface DeltaMeta {
+  contentIndex?: number;
+  summaryIndex?: number;
+}
+
+function applyDeltaToSnapshot(
+  snap: Snapshot,
+  itemId: string,
+  kind: string,
+  delta: string,
+  meta: DeltaMeta = {},
+) {
   let it = findItem(snap.turns, itemId);
   if (!it) {
     // 没有 turn 归属信息时，先放进最后一个 turn（或新建一个）。
@@ -274,26 +286,35 @@ function applyDeltaToSnapshot(snap: Snapshot, itemId: string, kind: string, delt
       it.raw.text = String(it.raw.text ?? "") + delta;
       break;
     case "reasoning": {
-      // reasoning 的正文在 content[] 里（reasoning_text）。
-      const content = Array.isArray(it.raw.content) ? (it.raw.content as Record<string, unknown>[]) : [];
-      if (content.length === 0) {
-        it.raw.content = [{ type: "reasoning_text", text: delta }];
+      // reasoning 的正文在 content[] 里；0.180.0 实测元素是**字符串**（schema: string[]）。
+      const content = Array.isArray(it.raw.content) ? (it.raw.content as unknown[]) : [];
+      const idx = typeof meta.contentIndex === "number" ? meta.contentIndex : content.length - 1;
+      if (idx < 0) {
+        content.push(delta);
+      } else if (idx >= content.length) {
+        content.push(...Array(idx - content.length).fill(""), delta);
       } else {
-        const lastEl = content[content.length - 1];
-        lastEl.text = String(lastEl.text ?? "") + delta;
-        it.raw.content = content;
+        const cur = content[idx];
+        content[idx] =
+          typeof cur === "string" ? cur + delta : String((cur as Record<string, unknown>)?.text ?? "") + delta;
       }
+      it.raw.content = content;
       break;
     }
     case "reasoningSummary": {
-      const summary = Array.isArray(it.raw.summary) ? (it.raw.summary as Record<string, unknown>[]) : [];
-      if (summary.length === 0) {
-        it.raw.summary = [{ type: "summary_text", text: delta }];
+      // summary[] 同样是字符串数组；summaryIndex 指出是第几段（缺省追加到末段）。
+      const summary = Array.isArray(it.raw.summary) ? (it.raw.summary as unknown[]) : [];
+      const idx = typeof meta.summaryIndex === "number" ? meta.summaryIndex : summary.length - 1;
+      if (idx < 0) {
+        summary.push(delta);
+      } else if (idx >= summary.length) {
+        summary.push(...Array(idx - summary.length).fill(""), delta);
       } else {
-        const lastEl = summary[summary.length - 1];
-        lastEl.text = String(lastEl.text ?? "") + delta;
-        it.raw.summary = summary;
+        const cur = summary[idx];
+        summary[idx] =
+          typeof cur === "string" ? cur + delta : String((cur as Record<string, unknown>)?.text ?? "") + delta;
       }
+      it.raw.summary = summary;
       break;
     }
     case "commandOutput":

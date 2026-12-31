@@ -43,17 +43,25 @@ export function agentMessageText(it: Item): string {
 
 /** reasoning 的摘要文本（summary[] 的 text）与正文文本（content[] 的 text）。 */
 export function reasoningText(it: Item): { summary: string; content: string } {
-  const summary = Array.isArray(it.raw.summary)
-    ? it.raw.summary
-        .map((s) => (s && typeof s === "object" ? str((s as Record<string, unknown>).text) : ""))
-        .join("\n")
-    : "";
-  const content = Array.isArray(it.raw.content)
-    ? it.raw.content
-        .map((s) => (s && typeof s === "object" ? str((s as Record<string, unknown>).text) : ""))
-        .join("\n")
-    : "";
+  const summary = joinTextParts(it.raw.summary);
+  const content = joinTextParts(it.raw.content);
   return { summary, content };
+}
+
+// reasoning 的 summary / content 元素有两种形态：
+//   - 0.180.0 app-server 实际推的是**字符串数组**（schema: ReasoningThreadItem.summary: string[]）
+//   - 也兼容 {type, text} 对象形态（老 schema / 某些兼容实现）
+// 之前只认对象形态，字符串数组取到空串 → ReasoningCard 返回 null，思考过程整段不显示。
+function joinTextParts(v: unknown): string {
+  if (!Array.isArray(v)) return "";
+  return v
+    .map((p) => {
+      if (typeof p === "string") return p;
+      if (p && typeof p === "object") return str((p as Record<string, unknown>).text);
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
 export interface CommandView {

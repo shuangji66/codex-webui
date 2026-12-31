@@ -315,3 +315,40 @@ func TestNewThreadMetaHasID(t *testing.T) {
 		t.Fatalf("新建 thread 的 Meta().ID 应为 thread-xyz，实际 %q", th.Meta().ID)
 	}
 }
+
+// reasoning 的 summaryTextDelta / textDelta 带 summaryIndex / contentIndex，
+// 必须透传给前端（一个 reasoning item 可有多段）。
+func TestReasoningDeltaCarriesIndex(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+
+	th.HandleNotification("item/reasoning/summaryTextDelta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"r1","summaryIndex":1,"delta":"摘要"
+	}`))
+	th.HandleNotification("item/reasoning/textDelta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"r1","contentIndex":0,"delta":"正文"
+	}`))
+
+	if len(em.events) != 2 {
+		t.Fatalf("应广播 2 条 delta 事件，实际 %d", len(em.events))
+	}
+	sum, ok := em.events[0].data.(map[string]any)
+	if !ok {
+		t.Fatalf("事件载荷不是 map: %#v", em.events[0].data)
+	}
+	if sum["kind"] != "reasoningSummary" || sum["summaryIndex"] != 1 {
+		t.Fatalf("summary delta 应带 summaryIndex=1，实际 %#v", sum)
+	}
+	body := em.events[1].data.(map[string]any)
+	if body["kind"] != "reasoning" || body["contentIndex"] != 0 {
+		t.Fatalf("text delta 应带 contentIndex=0，实际 %#v", body)
+	}
+	// 没带 index 的通知不应凭空补字段（前端按缺省追加到末段处理）。
+	th.HandleNotification("item/reasoning/textDelta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"r1","delta":"无索引"
+	}`))
+	last := em.events[2].data.(map[string]any)
+	if _, has := last["contentIndex"]; has {
+		t.Fatalf("未带 contentIndex 的通知不应补字段，实际 %#v", last)
+	}
+}
