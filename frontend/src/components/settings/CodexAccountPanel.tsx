@@ -257,7 +257,7 @@ export function CodexAccountPanel({
 
           <div className="flex flex-wrap items-center gap-2">
             <input
-              type="password"
+              type="text"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder="OpenAI API Key（sk-...）"

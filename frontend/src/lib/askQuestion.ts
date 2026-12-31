@@ -31,7 +31,7 @@ export interface AskQuestion {
   options: AskOption[];
   /** 允许自由作答（codex 的 UI 总是提供自由文本，这里只用来调占位文案）。 */
   isOther: boolean;
-  /** 敏感输入（密码等）：自由文本输入框用 password 类型。 */
+  /** 敏感输入（密码等）：自由文本输入框单独给出（明文显示，不自动填充）。 */
   isSecret: boolean;
 }
 

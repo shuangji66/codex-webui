@@ -241,7 +241,7 @@ function AskCard({
                 <span className="sr-only">自由回答</span>
                 {question.isSecret ? (
                   <input
-                    type="password"
+                    type="text"
                     value={draft.custom}
                     onChange={(e) => writeCustom(e.target.value)}
                     onKeyDown={onCustomKeyDown}

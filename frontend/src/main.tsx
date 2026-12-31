@@ -3,6 +3,7 @@ import { App } from "./App";
 import { AuthCallbackPage } from "./components/settings/AuthCallbackPage";
 import { isAuthCallbackPath } from "./lib/fnosAuth";
 import { primeFnosSdk } from "./lib/fnos";
+import "./lib/autofill";
 import { runtimeBase } from "./lib/runtime";
 import "./styles.css";
 

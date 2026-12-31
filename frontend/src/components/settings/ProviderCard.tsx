@@ -246,7 +246,7 @@ export function ProviderCard({
             <span className="block text-[10.5px] text-faint">API 密钥</span>
             <div className="mt-0.5 flex gap-2">
               <input
-                type="password"
+                type="text"
                 value={draft.apiKey}
                 onChange={(e) => onPatch({ apiKey: e.target.value, clearKey: false })}
                 placeholder={draft.hasKey ? "已设置（留空不修改）" : "未设置（无鉴权网关可留空）"}

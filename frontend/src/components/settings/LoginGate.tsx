@@ -32,6 +32,7 @@ export function LoginGate() {
         <p className="text-xs text-muted mb-4">请输入访问密码以继续。</p>
         <input
           type="password"
+          autoComplete="off"
           value={pw}
           onChange={(e) => setPw(e.target.value)}
           placeholder="访问密码"
