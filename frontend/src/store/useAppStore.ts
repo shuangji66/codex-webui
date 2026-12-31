@@ -29,6 +29,7 @@ import { wsUrl } from "../lib/runtime";
 import { setFnosAppName } from "../lib/fnos";
 import { pickUsableCwd } from "../lib/fsBrowse";
 import { cleanPath, workspaceFor } from "../lib/workspaces";
+import { adoptDraftRightTabsScope, dropRightTabsScope } from "../lib/rightTabs";
 
 export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
 
@@ -351,6 +352,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteConversation: async (id: string) => {
     try {
       await api(`/api/conversation/${encodeURIComponent(id)}`, { method: "DELETE" });
+      // 对话没了，右栏那份标签（连同里面挂着的终端）也按会话 id 记：留着只会让
+      // 一个 shell 在后台跑到页面关闭。
+      dropRightTabsScope(id);
       set((s) => {
         const { [id]: _gone, ...doneIds } = s.doneIds;
         void _gone;
@@ -437,6 +441,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           // Plan 模式是逐轮的（collaborationMode 会延续到后续轮次），不写进会话记录。
         });
         convId = res.data.id;
+        // 新对话页（按工作区分桶）落地成真实对话：右栏那一排标签跟着搬到新 id 下，
+        // 否则首次发送后右栏会凭空重置（里面还挂着跑着的终端）。
+        adoptDraftRightTabsScope(s.currentWorkspace, convId);
         set((st) => ({
           conversations: [res.data, ...st.conversations],
           activeConversationId: convId,

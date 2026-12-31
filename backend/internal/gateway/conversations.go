@@ -111,6 +111,10 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 			if rec.ThreadID != "" {
 				_ = s.deps.Manager.Unsubscribe(rec.ThreadID)
 			}
+			// 这条对话拥有的终端也一起结束（终端按对话归属，删除后不该留下无主 shell）。
+			if s.deps.Terminals != nil {
+				s.deps.Terminals.CloseConversation(id)
+			}
 			_ = s.deps.Conversations.Delete(id)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		default:
@@ -181,6 +185,11 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 		if err := s.deps.Conversations.SetArchived(id, body.Archived); err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 			return
+		}
+		// 归档等价于「从当前视图收起」：顺手结束这条对话拥有的终端，避免 shell 在后台
+		// 继续占内存（与 ccweb 一致；取消归档不会把终端拉回来，标签还在、可重新新建）。
+		if body.Archived && s.deps.Terminals != nil {
+			s.deps.Terminals.CloseConversation(id)
 		}
 		rec, _ = s.deps.Conversations.Get(id)
 		writeJSON(w, http.StatusOK, map[string]any{"data": rec})

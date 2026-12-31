@@ -15,12 +15,19 @@ import {
 import { absolutePath, baseName, dirName, relativeToWorkspace, withinWorkspace } from "./filePath";
 import {
   MAX_TERMINALS,
+  adoptDraftRightTabsScope,
+  dropRightTabsScope,
   loadRightTabs,
+  loadRightTabsAny,
   maxTermSeq,
+  moveTabTo,
   nextTerminalLabel,
   parseRightTabs,
+  rekeyRightTabsScope,
   rightTabsScope,
   saveRightTabs,
+  subscribeRightTabsScope,
+  tabInsertSlot,
 } from "./rightTabs";
 
 describe("git status grouping", () => {
@@ -171,5 +178,57 @@ describe("right sidebar tabs persistence", () => {
     expect(maxTermSeq([{ id: "term-4", kind: "terminal", label: "bash" }])).toBe(4);
     expect(nextTerminalLabel([])).toBe("bash");
     expect(nextTerminalLabel([{ id: "term-1", kind: "terminal", label: "bash" }])).toBe("bash 2");
+  });
+});
+
+
+describe("right sidebar tab drag reorder", () => {
+  it("computes insert slot by tab midpoints", () => {
+    const rects = [
+      { left: 0, width: 40 },
+      { left: 44, width: 40 },
+      { left: 88, width: 40 },
+    ];
+    expect(tabInsertSlot(rects, 5)).toBe(0);
+    expect(tabInsertSlot(rects, 25)).toBe(1);
+    expect(tabInsertSlot(rects, 70)).toBe(2);
+    expect(tabInsertSlot(rects, 200)).toBe(3);
+  });
+
+  it("moves tab to slot (self counted in slot)", () => {
+    expect(moveTabTo(["a", "b", "c"], "a", 2)).toEqual(["b", "a", "c"]);
+    expect(moveTabTo(["a", "b", "c"], "a", 3)).toEqual(["b", "c", "a"]);
+    expect(moveTabTo(["a", "b", "c"], "c", 0)).toEqual(["c", "a", "b"]);
+    // 插到自己左右两个缝隙：顺序不变。
+    expect(moveTabTo(["a", "b", "c"], "b", 1)).toEqual(["a", "b", "c"]);
+    expect(moveTabTo(["a", "b", "c"], "b", 2)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("right sidebar scope lifecycle", () => {
+  beforeEach(() => installMemoryStorage());
+
+  it("moves draft tabs to the new conversation id", () => {
+    const draft = rightTabsScope("/w", null);
+    saveRightTabs(draft, { cwd: "/w", tabs: [{ id: "term-1", kind: "terminal", label: "bash", terminalId: "t1" }], activeId: "term-1" });
+    const events: string[] = [];
+    const off = subscribeRightTabsScope((e) => events.push(e.kind));
+    adoptDraftRightTabsScope("/w", "conv9");
+    off();
+    expect(events).toEqual(["adopt"]);
+    expect(loadRightTabs("s:conv9", "/w")?.tabs[0]!.terminalId).toBe("t1");
+    expect(loadRightTabsAny(draft)).toBeNull();
+  });
+
+  it("rekey and drop notify subscribers", () => {
+    saveRightTabs("s:a", { cwd: "/w", tabs: [], activeId: "" });
+    const events: string[] = [];
+    const off = subscribeRightTabsScope((e) => events.push(e.kind));
+    rekeyRightTabsScope("a", "b");
+    dropRightTabsScope("b");
+    off();
+    expect(events).toEqual(["rekey", "drop"]);
+    expect(loadRightTabsAny("s:a")).toBeNull();
+    expect(loadRightTabsAny("s:b")).toBeNull();
   });
 });
