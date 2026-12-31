@@ -92,6 +92,56 @@ export function SettingRows({ children }: { children: ReactNode }) {
 export const SETTINGS_INPUT =
   "rounded-[10px] border border-line-strong bg-canvas px-2.5 py-1.5 text-[12px] text-ink outline-none transition placeholder:text-faint focus:border-brand/60";
 
+/** 出错态覆盖：与 `SETTINGS_INPUT` 一起用，边框换成警示色。 */
+export const SETTINGS_INPUT_INVALID = "border-danger/60 focus:border-danger";
+
+/** 步进器（数字 + 上下键）：登录有效期这类离散档位用它，比下拉少一次点击。 */
+export function Stepper({
+  value,
+  min,
+  max,
+  step,
+  onChange,
+  decreaseLabel,
+  increaseLabel,
+  format,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (next: number) => void;
+  decreaseLabel: string;
+  increaseLabel: string;
+  format?: (v: number) => string;
+}) {
+  return (
+    <div className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        aria-label={decreaseLabel}
+        disabled={value <= min}
+        onClick={() => onChange(Math.max(min, value - step))}
+        className="h-8 w-8 rounded-[9px] border border-line-strong bg-canvas text-[13px] text-ink transition hover:bg-panel-strong disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        −
+      </button>
+      <span className="w-16 text-center text-[12px] tabular-nums text-ink">
+        {format ? format(value) : value}
+      </span>
+      <button
+        type="button"
+        aria-label={increaseLabel}
+        disabled={value >= max}
+        onClick={() => onChange(Math.min(max, value + step))}
+        className="h-8 w-8 rounded-[9px] border border-line-strong bg-canvas text-[13px] text-ink transition hover:bg-panel-strong disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
 export function StatusPill({
   tone,
   icon,

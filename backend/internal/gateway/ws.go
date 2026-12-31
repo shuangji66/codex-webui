@@ -126,6 +126,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// 登记 hijacked 连接：关闭端口访问时 http.Server.Close() 不会关它，必须显式关。
+	s.trackTCPConn(r, conn)
+	defer s.untrackTCPConn(conn)
 
 	// 回 101 握手响应。
 	resp := "HTTP/1.1 101 Switching Protocols\r\n" +

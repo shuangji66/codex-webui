@@ -373,9 +373,9 @@ func (s *Server) handleFSMkdir(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"path": target})
 }
 
-// effectiveBase 返回本次请求应暴露给前端 HTML 的 base 前缀（TCP 通道恒为 ""）。
+// effectiveBase 返回本次请求应暴露给前端 HTML 的 base 前缀（TCP 与调试通道恒为 ""）。
 func (s *Server) effectiveBase(r *http.Request) string {
-	if channelOf(r) == ChannelTCP {
+	if channelOf(r) != ChannelUnix {
 		return ""
 	}
 	return s.baseOf(r)

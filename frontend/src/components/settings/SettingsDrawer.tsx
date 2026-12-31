@@ -1,18 +1,38 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useAppStore } from "../../store/useAppStore";
-import { apiGet, apiPost, type Settings } from "../../lib/api";
+import { apiGet, apiPost, loginAccess, setToken, type Settings, type SettingsPatch } from "../../lib/api";
+import {
+  LOGIN_TTL_DEFAULT,
+  LOGIN_TTL_MAX,
+  LOGIN_TTL_MIN,
+  LOGIN_TTL_STEP,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  TCP_PORT_DEFAULT,
+  TCP_PORT_MAX,
+  TCP_PORT_MIN,
+  clampLoginTTL,
+  passwordIssue,
+  validTCPPort,
+  type PasswordIssue,
+} from "../../lib/access";
 import {
   Section,
   SettingRow,
   SettingRows,
   SettingsPage,
   SETTINGS_INPUT,
+  SETTINGS_INPUT_INVALID,
+  Stepper,
 } from "../common/Section";
 import { Button } from "../common/Button";
+import { Switch } from "../common/Switch";
 import { DirsPane } from "./DirSettingsPage";
 import { DeployPage } from "./DeployPage";
 import {
   BrandMark,
+  IconAlert,
+  IconCheck,
   IconClose,
   IconFolder,
   IconInfo,
@@ -192,11 +212,12 @@ function GeneralPane() {
     }
   };
 
-  const saveServer = async (patch: Partial<Settings>) => {
+  const saveServer = async (patch: SettingsPatch) => {
     if (!st) return;
-    const next = { ...st, ...patch };
-    setSt(next);
-    await apiPost("/api/settings", next);
+    // 只发改动的那几个字段（后端是局部更新）：整份回发会把「端口访问」那几项
+    // 也一起带上，触发一次多余的监听调整。
+    setSt({ ...st, ...patch });
+    await apiPost("/api/settings", patch);
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
   };
@@ -274,15 +295,8 @@ function GeneralPane() {
       </Section>
 
       {info?.authRequired && (
-        <Section title="登录">
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => {
-              localStorage.removeItem("codexwebui-token");
-              window.location.reload();
-            }}
-          >
+        <Section title="登录" desc="注销会同时吊销服务端会话，下次进入需重新输入访问密码。">
+          <Button size="sm" variant="danger" onClick={() => void useAppStore.getState().logout()}>
             退出当前登录
           </Button>
         </Section>
@@ -307,7 +321,13 @@ function CliPane() {
 
   const save = async () => {
     if (!st) return;
-    await apiPost("/api/settings", st);
+    // 只发 CLI 页管的字段（局部更新）：整份回发会连「端口访问」一起带上。
+    await apiPost("/api/settings", {
+      codexBinary: st.codexBinary || "",
+      codexHome: st.codexHome || "",
+      defaultCwd: st.defaultCwd || "",
+      allowedRoots: st.allowedRoots || [],
+    });
     // 二进制路径属于进程启动参数：保存后直接重启 app-server 生效。
     const binChanged = binAtOpen !== (st.codexBinary || "");
     if (binChanged) {
@@ -385,14 +405,122 @@ function CliPane() {
 
 function AccessPane() {
   const info = useAppStore((s) => s.info);
+  const loadInfo = useAppStore((s) => s.loadInfo);
+  const saveSettings = useAppStore((s) => s.saveSettings);
+
+  const [st, setSt] = useState<Settings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [enabled, setEnabled] = useState(false);
+  const [port, setPort] = useState(String(TCP_PORT_DEFAULT));
+  const [ttl, setTTL] = useState(LOGIN_TTL_DEFAULT);
+  const [pwd, setPwd] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const s = await apiGet<Settings>("/api/settings");
+      setSt(s);
+      setEnabled(Boolean(s.tcpEnabled));
+      setPort(String(s.tcpPort ?? TCP_PORT_DEFAULT));
+      setTTL(clampLoginTTL(s.loginTtlHours ?? LOGIN_TTL_DEFAULT));
+    } catch {
+      // 读不到设置：页面照常显示入口通道，保存会报错
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const passwordSet = Boolean(st?.tcpPasswordSet);
+  const portValid = validTCPPort(port);
+  const issue = pwd ? passwordIssue(pwd) : null;
+  const pwdValid = pwd === "" || issue === null;
+  const hasPassword = passwordSet || (pwd !== "" && issue === null);
+  const dirty =
+    st !== null &&
+    (enabled !== Boolean(st.tcpEnabled) ||
+      Number(port) !== (st.tcpPort ?? TCP_PORT_DEFAULT) ||
+      ttl !== clampLoginTTL(st.loginTtlHours ?? LOGIN_TTL_DEFAULT) ||
+      pwd !== "");
+  const canSave = !saving && portValid && pwdValid && (!enabled || hasPassword) && dirty;
+
+  const issueText = (v: PasswordIssue) => {
+    switch (v) {
+      case "short":
+        return `密码至少 ${PASSWORD_MIN_LENGTH} 位`;
+      case "long":
+        return `密码最长 ${PASSWORD_MAX_LENGTH} 位`;
+      case "control":
+        return "密码不能包含控制字符";
+      case "letter":
+        return "密码需要包含字母";
+      case "digit":
+        return "密码需要包含数字";
+      default:
+        return "至少 8 位，需同时包含字母与数字。";
+    }
+  };
+
+  const save = async () => {
+    setSaveError(null);
+    setNotice(null);
+    setSaving(true);
+    const turningOff = Boolean(st?.tcpEnabled) && !enabled;
+    const patch: SettingsPatch = { tcpEnabled: enabled, tcpPort: Number(port) };
+    if (ttl !== clampLoginTTL(st?.loginTtlHours ?? LOGIN_TTL_DEFAULT)) patch.loginTtlHours = ttl;
+    if (pwd !== "") patch.tcpPassword = pwd;
+    try {
+      const next = await saveSettings(patch);
+      setSt(next);
+      setPwd("");
+      await loadInfo();
+      if (turningOff) {
+        setNotice("端口访问已关闭，TCP 连接会随之断开；unix socket（网关）入口不受影响。");
+      }
+      // 正在用 TCP 访问时改密码：旧会话立刻失效，用刚输入的密码换一个新令牌，
+      // 否则下一个请求就 401、看起来像「保存把自己锁在门外」。
+      if (pwd !== "" && info?.channel === "tcp") {
+        try {
+          setToken(await loginAccess(pwd));
+        } catch {
+          setNotice("密码已更新，请刷新页面重新登录。");
+        }
+      }
+    } catch (e) {
+      // 端口被占用 / 权限不足等错误由后端在落盘前返回，这里就地显示。
+      setSaveError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <SettingsPage title="访问" desc="本服务的网络入口与鉴权规则。">
+    <SettingsPage
+      title="访问"
+      desc="本机的 unix socket 入口免密；这里的开关只决定是否额外开一个 TCP 端口，以及登录它的方式。"
+    >
+      {info?.channel === "debug" && (
+        <div className="flex items-start gap-2 rounded-xl border border-warn/35 bg-warn/[0.07] px-3 py-2 text-[11px] leading-relaxed text-warn">
+          <IconAlert size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            调试模式：当前是通过本机回环地址 {info.debugAddr ?? ""} 访问的，不收访问密码。去掉 -addr 即恢复。
+          </span>
+        </div>
+      )}
+
       <Section title="入口通道">
-        <div className="rounded-xl border border-line bg-panel/50 p-3 text-[12px] leading-relaxed text-ink-2 space-y-1.5">
+        <div className="space-y-1.5 rounded-xl border border-line bg-panel/50 p-3 text-[12px] leading-relaxed text-ink-2">
           <div>
             当前通道：
             <span className="font-medium text-ink">
-              {info?.channel === "unix" ? "飞牛网关（unix socket）" : "TCP 直连"}
+              {info?.channel === "unix"
+                ? "飞牛网关（unix socket）"
+                : info?.channel === "debug"
+                  ? "调试通道（本机回环）"
+                  : "TCP 直连"}
             </span>
           </div>
           <p className="text-[11.5px] text-muted">
@@ -400,6 +528,118 @@ function AccessPane() {
           </p>
         </div>
       </Section>
+
+      <Section title="端口访问">
+        <SettingRows>
+          <SettingRow
+            title="启用端口访问"
+            desc={
+              !enabled ? (
+                "端口访问已关闭。"
+              ) : info?.tcpListening ? (
+                <span className="text-ok">监听中：端口 {info.tcpPort}</span>
+              ) : (
+                <span className="text-danger">当前没有在监听 TCP 端口。</span>
+              )
+            }
+          >
+            <Switch
+              checked={enabled}
+              onChange={(v) => {
+                setEnabled(v);
+                setSaveError(null);
+              }}
+              label="启用端口访问"
+            />
+          </SettingRow>
+
+          <SettingRow
+            stacked
+            title="端口"
+            desc={`TCP 通道监听的端口（${TCP_PORT_MIN}–${TCP_PORT_MAX}），只监听 IPv4。保存时后端会真的 bind 一次，被占用就报错、不落盘。`}
+          >
+            <input
+              value={port}
+              onChange={(e) => {
+                setPort(e.target.value.replace(/[^\d]/g, ""));
+                setSaveError(null);
+              }}
+              inputMode="numeric"
+              spellCheck={false}
+              aria-label="TCP 端口"
+              className={`w-28 font-mono ${SETTINGS_INPUT} ${portValid ? "" : SETTINGS_INPUT_INVALID}`}
+            />
+            {!portValid && (
+              <p className="mt-1 text-[11px] text-danger">
+                端口必须在 {TCP_PORT_MIN}–{TCP_PORT_MAX} 之间
+              </p>
+            )}
+            {info?.tcpError && (
+              <p className="mt-1 break-words text-[11px] leading-relaxed text-danger">
+                最近一次监听失败：{info.tcpError}
+              </p>
+            )}
+          </SettingRow>
+
+          <SettingRow
+            title="登录有效期"
+            desc={`登录一次可以保持多久（${LOGIN_TTL_MIN}–${LOGIN_TTL_MAX} 小时，默认 24）。会话表在服务端落盘，重启进程不会踢人。`}
+          >
+            <Stepper
+              value={ttl}
+              min={LOGIN_TTL_MIN}
+              max={LOGIN_TTL_MAX}
+              step={LOGIN_TTL_STEP}
+              onChange={(next) => {
+                setTTL(clampLoginTTL(next));
+                setSaveError(null);
+              }}
+              decreaseLabel="缩短登录有效期"
+              increaseLabel="延长登录有效期"
+              format={(v) => `${v} 小时`}
+            />
+          </SettingRow>
+        </SettingRows>
+      </Section>
+
+      <Section
+        title="访问密码"
+        desc="端口访问开启后，用这一个密码登录（无用户名）。服务端只存摘要，任何接口都不回传明文。"
+      >
+        <input
+          id="codexwebui-tcp-password"
+          type="text"
+          value={pwd}
+          onChange={(e) => {
+            setPwd(e.target.value);
+            setSaveError(null);
+          }}
+          aria-label="访问密码"
+          placeholder={passwordSet ? "已设置（留空不修改）" : "设置访问密码"}
+          className={`w-full font-mono ${SETTINGS_INPUT}`}
+        />
+        <p className={`mt-1.5 text-[11px] leading-relaxed ${pwd !== "" && issue ? "text-danger" : "text-muted"}`}>
+          {pwd !== "" && issue ? issueText(issue) : issueText(null)}
+        </p>
+        {enabled && !hasPassword && (
+          <p className="mt-1 text-[11px] text-danger">开启端口访问前必须先设置访问密码。</p>
+        )}
+      </Section>
+
+      <div className="flex items-center gap-3 border-t border-line pt-4">
+        <Button variant="primary" onClick={() => void save()} disabled={!canSave} className="ml-auto">
+          <IconCheck size={14} />
+          保存访问设置
+        </Button>
+      </div>
+      {saveError && (
+        <p className="break-words rounded-lg bg-danger/[0.07] px-3 py-2 text-[11px] leading-relaxed text-danger">
+          {saveError}
+        </p>
+      )}
+      {notice && (
+        <p className="rounded-lg bg-brand-soft px-3 py-2 text-[11px] leading-relaxed text-ink-2">{notice}</p>
+      )}
     </SettingsPage>
   );
 }

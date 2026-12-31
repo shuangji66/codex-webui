@@ -1,7 +1,11 @@
 // Package gateway 是对外唯一入口：HTTP API + WebSocket 会话通道 + 内嵌前端托管。
 //
-// 与 ccweb 的差别：本应用默认单用户自托管，只监听一个 TCP 端口（默认回环），
-// 不做 unix socket / baseurl 注入；访问密码可选。
+// 三条到达路径，页面相同、凭据要求不同（对齐 ccweb）：
+//   - unix socket：飞牛网关按 baseurl 前缀反代，网关已验登录态，本服务免访问密码；
+//   - TCP 端口（「设置 → 访问」的端口访问）：挂在根路径、只监听 IPv4，**默认关闭**，
+//     开启后必须用访问密码登录（单个密码，无用户名）；开关、端口、密码与登录有效期
+//     都在设置页里改，保存时先真的 bind 一次再落盘；
+//   - 调试通道（`-addr`，默认关闭）：只绑回环、免访问密码，给本机排障与前端联调用。
 package gateway
 
 import (
@@ -9,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"path"
 	"strings"
@@ -63,11 +68,46 @@ type Deps struct {
 type Server struct {
 	deps Deps
 	mux  *http.ServeMux
+	log  *log.Logger
+
+	// tcp 是端口访问（TCP 直连通道）的监听状态：端口来自设置，保存后可运行期换端口。
+	tcp tcpState
+	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
+	// 不能让监听和 settings.json 各自保留不同请求的结果。
+	tcpOpMu sync.Mutex
+
+	// debug 是调试通道（-addr，只绑回环）的监听状态；与 tcp 完全独立，
+	// 生命周期由启动参数决定，运行期不改也不关。
+	debug debugState
+
+	// loginSem 限制同时进行的密码校验（PBKDF2）数量：限流器按来源计数，
+	// 同一来源并发打进来时仍可能有多个请求同时跑 PBKDF2 打满 CPU。
+	loginSem chan struct{}
+	// logins 是访问密码的登录失败限流（按来源 IP）。
+	logins *authz.LoginLimiter
 }
+
+// maxConcurrentLoginChecks 限制同时进行的 PBKDF2 密码校验数（进程级）。
+const maxConcurrentLoginChecks = 2
 
 // New 创建网关服务器。
 func New(d Deps) *Server {
-	s := &Server{deps: d, mux: http.NewServeMux()}
+	s := &Server{
+		deps:     d,
+		mux:      http.NewServeMux(),
+		log:      log.New(log.Writer(), "[codex-webui] ", log.LstdFlags),
+		loginSem: make(chan struct{}, maxConcurrentLoginChecks),
+		logins:   authz.NewLoginLimiter(0, 0, 0),
+	}
+	// 鉴权的密码摘要与登录有效期都**现读设置**（设置页可运行期改，改完立刻生效：
+	// 改密码让旧会话失效，改有效期让已登录设备按新值算）。装配层不用再单独接一遍。
+	if d.Guard != nil && d.Settings != nil {
+		d.Guard.SetPasswordSource(func() (string, string) {
+			_, hash, salt := d.Settings.TCPAccess()
+			return hash, salt
+		})
+		d.Guard.SetTTLSource(func() time.Duration { return d.Settings.LoginTTL() })
+	}
 	s.routes()
 	return s
 }
@@ -79,6 +119,7 @@ func (s *Server) Handler() http.Handler { return s.mux }
 func (s *Server) routes() {
 	s.mux.HandleFunc("/api/info", s.handleInfo)
 	s.mux.HandleFunc("/api/auth/login", s.handleLogin)
+	s.mux.HandleFunc("/api/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("/api/threads", s.handleThreads)
 	s.mux.HandleFunc("/api/thread/", s.handleThread) // /api/thread/{id}[/action]
 	s.mux.HandleFunc("/api/rpc", s.handleGenericRPC)
@@ -106,7 +147,7 @@ func (s *Server) routes() {
 
 // ---- 中间件与辅助 ----
 
-// authed 包装一个 handler，校验访问密码（若设置）。
+// authed 包装一个 handler，按通道校验凭据（见 authorized）。
 func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorized(r) {
@@ -117,32 +158,20 @@ func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// authorized 判断请求是否带有效凭据（token 头、query token、或免密）。
+// authorized 判断请求在该通道上是否被授权。
+//
+// 规则全在 authz.Guard 里：unix socket 与调试通道免访问密码（前置网关已验登录态 /
+// 只绑回环），TCP 端口在设过访问密码时必须带有效的登录会话令牌。
 func (s *Server) authorized(r *http.Request) bool {
-	// unix socket 通道：前置飞牛网关已校验登录态，本机可信入口不重复校验访问密码。
-	if channelOf(r) == ChannelUnix {
+	if s.deps.Guard == nil {
 		return true
 	}
-	if s.deps.Guard == nil || !s.deps.Guard.AuthRequired() {
-		return true
-	}
-	tok := r.Header.Get("Authorization")
-	if strings.HasPrefix(tok, "Bearer ") {
-		tok = strings.TrimPrefix(tok, "Bearer ")
-	}
-	if tok == "" {
-		tok = r.URL.Query().Get("token")
-	}
-	if tok == "" {
-		if c, err := r.Cookie("codexwebui_token"); err == nil {
-			tok = c.Value
-		}
-	}
-	return s.deps.Guard.VerifyToken(tok)
+	return s.deps.Guard.Check(authzChannelOf(r), r.Header.Get("Authorization"), r.URL.Query().Get("token"))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -156,24 +185,83 @@ func readJSON(r *http.Request, v any) error {
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	ch := channelOf(r)
+	tcpPort, tcpListening, tcpErr := s.TCPStatus()
+	debugAddr, debugListening := s.DebugStatus()
 	info := map[string]any{
-		"version":      s.deps.Version,
-		"authRequired": s.deps.Guard != nil && s.deps.Guard.AuthRequired() && ch != ChannelUnix,
+		"version": s.deps.Version,
+		// authRequired / authMode 按「本次请求的通道」回答：同一个进程里 unix socket
+		// 免密、TCP 端口要密码，不能给一个全局答案。
+		"authRequired": s.deps.Guard != nil && s.deps.Guard.Required(authzChannelOf(r)),
 		"authorized":   s.authorized(r),
+		"authMode":     s.authMode(r),
 		"appServer":    s.deps.Manager != nil && s.deps.Manager.Alive(),
 		"channel":      string(ch),
 		"baseUrl":      s.effectiveBase(r),
 		"trimApp":      s.deps.TrimApp,
 		"codexBin":     s.deps.Manager.BinaryInUse(),
+		// 端口访问的真实状态，供「设置 → 访问」显示「监听中 / 监听失败」。
+		"tcpPort":      tcpPort,
+		"tcpListening": tcpListening,
+		"tcpError":     tcpErr,
+		// 调试通道：开启时把实际监听的地址给前端，让「设置 → 访问」能如实显示
+		// 「这条会话走的是免密调试入口」。空串 = 调试模式没开。
+		"debugAddr":      debugAddr,
+		"debugListening": debugListening,
 	}
 	writeJSON(w, http.StatusOK, info)
 }
 
-// ---- /api/auth/login ----
+// authMode 返回本次请求通道的鉴权方式（token / password / none），供前端区分凭据类型。
+func (s *Server) authMode(r *http.Request) string {
+	switch {
+	case s.deps.Guard == nil:
+		return "none"
+	case s.deps.Guard.Required(authzChannelOf(r)):
+		return "password"
+	default:
+		return "none"
+	}
+}
 
+// ---- /api/auth/login、/api/auth/logout ----
+
+// handleLogout 注销调用方持有的登录会话（幂等：无效令牌同样 200）。
+//
+// 不挂鉴权中间件：令牌过期/填错时前端也要能清掉本地凭据。它只能吊销「请求里
+// 自己带的那个令牌」，不能吊销别人的会话。
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+		return
+	}
+	token := authz.Credential(r.Header.Get("Authorization"), r.URL.Query().Get("token"))
+	if s.deps.Guard != nil {
+		if err := s.deps.Guard.RevokeSession(token); err != nil {
+			s.log.Printf("注销会话落盘失败（重启后该令牌可能仍然有效）: %v", err)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleLogin 用访问密码换一个登录会话令牌。
+//
+// 这是唯一接受明文密码的接口：密码在这里按 PBKDF2 摘要校验一次，之后浏览器带的是
+// 随机会话令牌（Guard.Check 只查会话表，表里存的是令牌的 SHA-256）。密码本身不能
+// 当 Bearer 用，settings.json 里也只有摘要。
+//
+// 会话表落盘，重启进程/升级应用不会把已登录的设备踢下线；它的唯一边界是
+// 「签发时刻 + 设置里的登录有效期」（默认 24 小时）。
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
+		return
+	}
+	// 先过限流，**在读请求体之前**：被锁的来源连解析都不做，更不会跑 PBKDF2
+	// （那正是「几十个并发把 CPU 打满」的杠杆）。
+	source := loginSource(r)
+	if ok, wait := s.logins.Allowed(source); !ok {
+		secs := int(wait.Seconds()) + 1
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": fmt.Sprintf("尝试次数过多，请 %d 秒后再试", secs)})
 		return
 	}
 	var body struct {
@@ -183,22 +271,42 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
 		return
 	}
-	if s.deps.Guard == nil || !s.deps.Guard.VerifyPassword(body.Password) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "密码错误"})
+	// 只有「端口访问开启且设过密码」才有可登录的入口。这两种不是「猜密码」，
+	// **不计入失败次数**：否则一个没开端口访问的部署被脚本扫几次就锁住了。
+	enabled, hash, _ := s.deps.Settings.TCPAccess()
+	if !enabled || hash == "" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "端口访问未开启或未设置访问密码"})
 		return
 	}
-	tok, err := s.deps.Guard.IssueToken()
+	select {
+	case s.loginSem <- struct{}{}:
+		defer func() { <-s.loginSem }()
+	default:
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "登录尝试过多，请稍后再试"})
+		return
+	}
+	if !s.deps.Guard.VerifyPassword(body.Password) {
+		locked := s.logins.Fail(source)
+		if locked {
+			secs := int(s.logins.LockoutDuration().Seconds()) + 1
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": fmt.Sprintf("密码错误次数过多，请 %d 秒后再试", secs)})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "密码不正确"})
+		return
+	}
+	s.logins.Succeed(source)
+	token, expires, err := s.deps.Guard.NewSession(hash)
+	if token == "" {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法创建登录会话"})
+		return
+	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "签发令牌失败"})
-		return
+		// 会话表写不进盘（只读挂载 / 磁盘满 / 属主变了）：登录照常，
+		// 只是重启进程后要重登一次。不要因为这个回 500——那会让「端口访问」整个不可用。
+		s.log.Printf("登录会话落盘失败（本次登录仍然有效，重启后需要重新登录）: %v", err)
 	}
-	// 同时下发 cookie，便于浏览器直接带。
-	http.SetCookie(w, &http.Cookie{
-		Name: "codexwebui_token", Value: tok, Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		MaxAge: int((24 * time.Hour).Seconds()),
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"token": tok})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expiresAt": expires})
 }
 
 // ---- /api/threads（列表 / 新建） ----
@@ -508,36 +616,6 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write(res)
-}
-
-// ---- /api/settings ----
-
-func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权"})
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, s.deps.Settings.Get())
-	case http.MethodPost:
-		var body settings.Settings
-		if err := readJSON(r, &body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
-			return
-		}
-		// 密码摘要/盐不由前端直接写（走专门的改密码接口）；这里保留原值。
-		old := s.deps.Settings.Get()
-		body.AccessPasswordHash = old.AccessPasswordHash
-		body.AccessPasswordSalt = old.AccessPasswordSalt
-		if err := s.deps.Settings.Set(body); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, body)
-	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "不支持的方法"})
-	}
 }
 
 // ---- /api/history ----

@@ -11,7 +11,7 @@
 make                    # 前端构建 + 嵌入 + 编译单二进制 bin/codex-webui
 make test               # 后端 go test + 前端 vitest / tsc
 
-./bin/codex-webui -addr 127.0.0.1:8787
+./bin/codex-webui -addr 127.0.0.1:8787   # -addr = 调试通道（只绑回环、免访问密码）
 # 若 codex 不在 PATH，可用环境变量或 -codex-bin 指定：
 CODEX_BINARY=/path/to/codex ./bin/codex-webui -addr 127.0.0.1:8787
 
@@ -34,8 +34,14 @@ CODEXWEBUI_BASEURL=/app/CodexWebUI CODEXWEBUI_SOCK=/path/to/app.sock \
   - 左侧栏会话列表（按工作区分组）、右侧栏（文件 / Git / 本轮 diff / PTY 终端）；
   - 权限两维（`sandbox` × `approvalPolicy`）直接暴露、审批人选择、模型与推理档位按 `model/list` 渲染、Plan 模式开关；
   - 模型目录 / 提供商 / MCP 状态 / Skills / Hooks 页面与设置页；
-  - 路径围栏（`AllowedRoots` + `EvalSymlinks`）、可选访问密码（PBKDF2 摘要 + HMAC token）；
-  - **双通道入口**：unix socket（飞牛网关反代，前缀注入 `<base href>`，免密，可信 `X-Trim-Userid`）与 TCP 直连并存；
+  - 路径围栏（`AllowedRoots` + `EvalSymlinks`）；
+  - **三条入口（对齐 ccweb）**：
+    - unix socket（飞牛网关反代，前缀注入 `<base href>`，免密，可信 `X-Trim-Userid`）；
+    - **端口访问**（`设置 → 访问`）：默认关闭，开启后须用访问密码登录（PBKDF2 摘要落盘，
+      登录换会话令牌、会话表落盘重启不踢人，登录失败按来源限流），**只监听 IPv4**，
+      开关/端口（1025–65535，默认 3141）/密码/登录有效期（12–72h，默认 24）可运行期改，
+      保存时先真的 bind 一次再落盘；
+    - **调试通道**（`-addr`，默认关闭）：只绑回环、免访问密码，本机排障与前端联调用；
   - **飞牛目录授权**：`trimapi` 经 apiscope socket 查询/撤销 `trim.file.userAccess`（token 现读，应用自身目录防撤保护），
     工作区白名单（`workspaces.json`）与可写探测（`POST /api/fs/access`），前端宿主桥接 + 独立 Web 路由授权（`/callback` 回调页 + state 校验），
     「目录授权」页与输入框旁目录选择器。详见 [docs/fnos-packaging.md](docs/fnos-packaging.md)。

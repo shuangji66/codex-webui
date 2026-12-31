@@ -40,14 +40,10 @@ func (f *fakeDirAuth) Remove(uid int, p string) error {
 	return nil
 }
 
-func newChannelServer(t *testing.T, passwordHash, passwordSalt string, da DirAuth) *Server {
+func newChannelServer(t *testing.T, da DirAuth) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := settings.Open(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := authz.NewGuard(passwordHash, passwordSalt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +53,7 @@ func newChannelServer(t *testing.T, passwordHash, passwordSalt string, da DirAut
 	}
 	return New(Deps{
 		Settings:      st,
-		Guard:         g,
+		Guard:         authz.New(),
 		Workspaces:    ws,
 		DirAuth:       da,
 		DirsProtected: ProtectedDirs(dir, dir),
@@ -66,7 +62,7 @@ func newChannelServer(t *testing.T, passwordHash, passwordSalt string, da DirAut
 
 func TestTCPChannelRejectsSpoofedTrimUID(t *testing.T) {
 	da := &fakeDirAuth{dirs: []string{"/vol1/a"}}
-	s := newChannelServer(t, "", "", da)
+	s := newChannelServer(t, da)
 	h := s.ChannelHandler(ChannelTCP, "")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/dirs", nil)
@@ -83,7 +79,7 @@ func TestTCPChannelRejectsSpoofedTrimUID(t *testing.T) {
 
 func TestUnixChannelAcceptsGatewayUID(t *testing.T) {
 	da := &fakeDirAuth{dirs: []string{"/vol1/a", "/vol1/b"}}
-	s := newChannelServer(t, "", "", da)
+	s := newChannelServer(t, da)
 	h := s.ChannelHandler(ChannelUnix, "/app/CodexWebUI")
 
 	req := httptest.NewRequest(http.MethodGet, "/app/CodexWebUI/api/dirs", nil)
@@ -102,7 +98,7 @@ func TestUnixChannelAcceptsGatewayUID(t *testing.T) {
 
 func TestRemoveDirRejectsProtectedAndAllowsNormal(t *testing.T) {
 	da := &fakeDirAuth{dirs: []string{"/vol1/normal", "/vol1/protected"}}
-	s := newChannelServer(t, "", "", da)
+	s := newChannelServer(t, da)
 	s.deps.DirsProtected = []string{"/vol1/protected"}
 	h := s.ChannelHandler(ChannelUnix, "")
 
@@ -171,7 +167,7 @@ func TestCodexStatusEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newChannelServer(t, "", "", nil)
+	s := newChannelServer(t, nil)
 	s.deps.CodexBin = cm
 	s.deps.CodexBinary = func() string { return "codex" }
 
@@ -266,10 +262,16 @@ func TestFSBrowseDefaultsToCurrentWorkspace(t *testing.T) {
 }
 
 func TestFSBrowseRequiresAuth(t *testing.T) {
-	s := newChannelServer(t, "hash", "salt", nil)
+	s := newChannelServer(t, nil)
+	pw := "s3cret123"
+	if _, err := s.deps.Settings.Apply(settings.Patch{TCPEnabled: boolPtr(true), TCPPassword: &pw}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.CloseTCP)
+	// TCP 通道：没带登录令牌 → 401。
 	req := httptest.NewRequest(http.MethodGet, "/api/fs/browse?path=/", nil)
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
+	s.ChannelHandler(ChannelTCP, "").ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("未授权访问 browse 应 401，实际 %d", rec.Code)
 	}

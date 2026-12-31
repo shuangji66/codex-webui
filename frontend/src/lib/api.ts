@@ -6,7 +6,7 @@ import type {
   Snapshot,
 } from "../transport/types";
 
-// token 存 sessionStorage/localStorage：重启浏览器仍登录。
+// token 存 localStorage：重启浏览器仍登录。
 const TOKEN_KEY = "codexwebui-token";
 
 export function getToken(): string {
@@ -55,6 +55,56 @@ export const apiGet = <T>(path: string) => api<T>(path);
 export const apiPost = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** 登录失败的分类错误：401=密码错，409=端口访问未开启，其余看后端原因。 */
+export class AccessError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "AccessError";
+    this.status = status;
+  }
+}
+
+/**
+ * 用访问密码换登录会话令牌。
+ *
+ * 密码只在这一次请求里发送；之后所有请求带的是随机会话令牌（服务端只存摘要与会话表）。
+ * 网络异常会抛出（不是 AccessError），由调用方区分「密码错」和「连不上」。
+ */
+export async function loginAccess(password: string): Promise<string> {
+  const res = await fetch(apiUrl("/api/auth/login"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  const text = await res.text();
+  let parsed: { token?: string; error?: string } = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    // 非 JSON：按状态码兜底
+  }
+  if (!res.ok) {
+    throw new AccessError(res.status, parsed.error || `HTTP ${res.status}`);
+  }
+  if (!parsed.token) throw new AccessError(res.status, "登录响应缺少 token");
+  return parsed.token;
+}
+
+/** 注销服务端登录会话（幂等；失败也不阻塞本地清理）。 */
+export async function logoutAccess(): Promise<void> {
+  const tok = getToken();
+  try {
+    await fetch(apiUrl("/api/auth/logout"), {
+      method: "POST",
+      headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
+    });
+  } catch {
+    // 忽略：本地凭据照常清掉
+  }
+}
+
 export interface ConversationsResp {
   data: Conversation[];
 }
@@ -100,6 +150,10 @@ export interface GitStatusResp {
   };
 }
 
+/**
+ * 设置（GET /api/settings 的脱敏视图）：访问密码只回「是否已设置」，不回摘要/明文。
+ * 写入走 SettingsPatch（局部更新：没带的字段不改）。
+ */
 export interface Settings {
   codexBinary?: string;
   codexHome?: string;
@@ -110,16 +164,46 @@ export interface Settings {
   defaultSandbox?: string;
   defaultApprovalPolicy?: string;
   allowedRoots?: string[];
+
+  tcpEnabled?: boolean;
+  tcpPort?: number;
+  tcpPasswordSet?: boolean;
+  loginTtlHours?: number;
+}
+
+/** 设置写入的局部更新入参（与后端 settings.Patch 对齐）。 */
+export interface SettingsPatch {
+  codexBinary?: string;
+  codexHome?: string;
+  defaultCwd?: string;
+  defaultModel?: string;
+  defaultProvider?: string;
+  defaultEffort?: string;
+  defaultSandbox?: string;
+  defaultApprovalPolicy?: string;
+  allowedRoots?: string[];
+
+  tcpEnabled?: boolean;
+  tcpPort?: number;
+  /** 明文访问密码：留空/不带表示沿用已保存的密码。 */
+  tcpPassword?: string;
+  loginTtlHours?: number;
 }
 
 export interface InfoResp {
   version: string;
   authRequired: boolean;
   authorized: boolean;
+  authMode?: "password" | "none" | string;
   appServer: boolean;
-  channel?: "unix" | "tcp" | string;
+  channel?: "unix" | "tcp" | "debug" | string;
   baseUrl?: string;
   trimApp?: string;
+  tcpPort?: number;
+  tcpListening?: boolean;
+  tcpError?: string;
+  debugAddr?: string;
+  debugListening?: boolean;
 }
 
 export type { ModelInfo, ProviderListResponse };
