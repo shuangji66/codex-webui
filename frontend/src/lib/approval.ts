@@ -106,13 +106,23 @@ export function approvalOptions(pa: PendingApproval): ApprovalOption[] {
       return out;
     }
 
-    case "mcpServer/elicitation/request":
-      // MCP 表单/URL 征询：协议要求回 `{action, content}`；本应用不收表单内容，
-      // 只给「拒绝 / 取消」两条路——不给按钮的话这张卡会永远挂在那里没法收尾。
-      return [
+    case "mcpServer/elicitation/request": {
+      // MCP elicitation 有两种典型场景：
+      // 1. MCP 工具审批弹窗（message = "Allow the ... MCP server to run tool ...?"）：
+      //    requestedSchema 没有 properties（空表单），回 {action:"accept", content:{}} 即允许执行。
+      // 2. 真正的表单征询（带字段）：只提供「拒绝 / 取消」（不给「允许」以免回空表单缺必填字段被模型误读）。
+      const schema = (pa.params.requestedSchema ?? {}) as { properties?: Record<string, unknown> };
+      const hasFields = schema.properties != null && Object.keys(schema.properties).length > 0;
+      const out: ApprovalOption[] = [];
+      if (!hasFields && pa.params.mode !== "url") {
+        out.push({ label: "允许", result: { action: "accept", content: {} }, style: "primary" });
+      }
+      out.push(
         { label: "拒绝", result: { action: "decline" }, style: "normal", deny: true },
         { label: "取消", result: { action: "cancel" }, style: "danger", deny: true },
-      ];
+      );
+      return out;
+    }
 
     case "item/tool/requestUserInput":
       // 正常路径走 AskPanel（按题目渲染）。只有题目解析不出来（老版本 / 载荷坏了）才

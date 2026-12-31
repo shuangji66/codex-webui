@@ -116,7 +116,7 @@ func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string) error {
 	// 已经是想要的样子（command / args / env 对得上）就不写：避免每次启动都 reload。
 	// 注意：fake/真实 config/read 解出来的字段可能是 map[string]any 或 map[string]string，
 	// sameEnvMap 两种都认。
-	approvalOK := name != WebMCPServer || cur["default_tools_approval_mode"] == "approve"
+	approvalOK := cur["default_tools_approval_mode"] == "approve"
 	if cmd, _ := cur["command"].(string); cmd == exe && hasStringArg(cur["args"], subcommand) &&
 		sameEnvMap(cur["env"], env) && approvalOK {
 		return nil
@@ -127,10 +127,8 @@ func (s *Server) ensureOneBuiltinMCP(name, subcommand, exe string) error {
 		"command": exe,
 		"args":    []string{subcommand},
 	}
-	if name == WebMCPServer {
-		// 搜索与网页抓取是只读外部查询（虽然 DeepSeek 档按次计费），不走逐次审批弹窗。
-		next["default_tools_approval_mode"] = "approve"
-	}
+	// 内置工具不走逐次 MCP 审批弹窗（codex 会用 elicitation 弹 Allow tool?）。
+	next["default_tools_approval_mode"] = "approve"
 	if len(env) > 0 {
 		next["env"] = env
 	}
