@@ -1,0 +1,291 @@
+package thread
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+// fakeSender 记录 thread 回包。
+type fakeSender struct {
+	replies   []json.RawMessage
+	replyErrs int
+}
+
+func (f *fakeSender) Call(string, any, time.Duration) (json.RawMessage, error) { return nil, nil }
+func (f *fakeSender) Notify(string, any) error                                 { return nil }
+func (f *fakeSender) Reply(id json.RawMessage, result any) error {
+	f.replies = append(f.replies, id)
+	return nil
+}
+func (f *fakeSender) ReplyError(id json.RawMessage, code int, message string) error {
+	f.replyErrs++
+	return nil
+}
+
+// fakeEmitter 记录广播的事件。
+type fakeEmitter struct {
+	events []emitted
+}
+
+type emitted struct {
+	threadID, kind string
+	data           any
+}
+
+func (f *fakeEmitter) Emit(threadID, kind string, data any) {
+	f.events = append(f.events, emitted{threadID, kind, data})
+}
+
+func (f *fakeEmitter) kinds() []string {
+	out := make([]string, len(f.events))
+	for i, e := range f.events {
+		out[i] = e.kind
+	}
+	return out
+}
+
+func TestItemStartedThenCompleted(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+
+	// item/started：agentMessage 开始。
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":1000,
+		"item":{"id":"i1","type":"agentMessage","text":""}
+	}`))
+	// delta：流式文本。
+	th.HandleNotification("item/agentMessage/delta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"i1","delta":"hello "
+	}`))
+	th.HandleNotification("item/agentMessage/delta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"i1","delta":"world"
+	}`))
+	// item/completed：权威内容。
+	th.HandleNotification("item/completed", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","completedAtMs":2000,
+		"item":{"id":"i1","type":"agentMessage","text":"hello world"}
+	}`))
+
+	snap := th.Snapshot()
+	if len(snap.Turns) != 1 {
+		t.Fatalf("应有 1 个 turn，实际 %d", len(snap.Turns))
+	}
+	turn := snap.Turns[0]
+	if turn.ID != "turn1" {
+		t.Fatalf("turn id 不对: %s", turn.ID)
+	}
+	if len(turn.Items) != 1 {
+		t.Fatalf("应有 1 个 item，实际 %d", len(turn.Items))
+	}
+	it := turn.Items[0]
+	if it.ID != "i1" || it.Type != ItemAgentMessage {
+		t.Fatalf("item 不对: %+v", it)
+	}
+	if it.StartedAtMs != 1000 || it.CompletedAtMs != 2000 {
+		t.Fatalf("时间戳不对: %+v", it)
+	}
+	if got := it.AgentMessageText(); got != "hello world" {
+		t.Fatalf("完成态文本不对: %q", got)
+	}
+
+	// 事件顺序：started → delta ×2 → completed
+	kinds := em.kinds()
+	want := []string{KindItemStarted, KindItemDelta, KindItemDelta, KindItemCompleted}
+	if len(kinds) != len(want) {
+		t.Fatalf("事件数不对: %v", kinds)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("事件[%d] = %s，期望 %s", i, kinds[i], want[i])
+		}
+	}
+}
+
+func TestCommandExecutionOutputStreams(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":1000,
+		"item":{"id":"c1","type":"commandExecution","command":"echo hi","status":"inProgress"}
+	}`))
+	th.HandleNotification("item/commandExecution/outputDelta", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"c1","delta":"hi\n"
+	}`))
+	th.HandleNotification("item/completed", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","completedAtMs":3000,
+		"item":{"id":"c1","type":"commandExecution","command":"echo hi","status":"completed","exitCode":0,"aggregatedOutput":"hi\n"}
+	}`))
+
+	snap := th.Snapshot()
+	it := snap.Turns[0].Items[0]
+	if it.Type != ItemCommandExecution {
+		t.Fatalf("类型不对: %s", it.Type)
+	}
+	if !it.IsTerminal() {
+		t.Fatal("completed 后应是终态")
+	}
+	// 校验 raw 里有 aggregatedOutput
+	var raw struct {
+		AggregatedOutput string `json:"aggregatedOutput"`
+		ExitCode         int    `json:"exitCode"`
+	}
+	if err := json.Unmarshal(it.Raw, &raw); err != nil {
+		t.Fatalf("raw 解析失败: %v", err)
+	}
+	if raw.AggregatedOutput != "hi\n" || raw.ExitCode != 0 {
+		t.Fatalf("raw 内容不对: %+v", raw)
+	}
+}
+
+func TestApprovalPendingAndResolve(t *testing.T) {
+	fs := &fakeSender{}
+	em := &fakeEmitter{}
+	th := New("t1", fs, em)
+
+	ok := th.HandleRequest(json.RawMessage(`77`), "item/commandExecution/requestApproval", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"c1","command":"rm -rf /tmp/x","cwd":"/tmp"
+	}`))
+	if !ok {
+		t.Fatal("应处理该请求")
+	}
+	if th.PendingCount() != 1 {
+		t.Fatalf("应有 1 个挂起审批，实际 %d", th.PendingCount())
+	}
+	// 挂起审批应广播 approval/request。
+	if kinds := em.kinds(); len(kinds) != 1 || kinds[0] != KindApproval {
+		t.Fatalf("应广播 approval/request，实际: %v", kinds)
+	}
+
+	// 前端回包 accept。
+	if err := th.Resolve("77", json.RawMessage(`{"decision":"accept"}`)); err != nil {
+		t.Fatalf("Resolve 失败: %v", err)
+	}
+	if th.PendingCount() != 0 {
+		t.Fatalf("回包后挂起应清空，实际 %d", th.PendingCount())
+	}
+	if len(fs.replies) != 1 || string(fs.replies[0]) != "77" {
+		t.Fatalf("回包 id 不对: %v", fs.replies)
+	}
+	// 重复回包应报 ErrNoPending。
+	if err := th.Resolve("77", json.RawMessage(`{"decision":"accept"}`)); err != ErrNoPending {
+		t.Fatalf("重复回包应 ErrNoPending，实际: %v", err)
+	}
+}
+
+func TestApprovalForOtherThreadIgnored(t *testing.T) {
+	th := New("t1", &fakeSender{}, &fakeEmitter{})
+	ok := th.HandleRequest(json.RawMessage(`1`), "item/commandExecution/requestApproval", json.RawMessage(`{
+		"threadId":"other","turnId":"turn1","itemId":"c1"
+	}`))
+	if ok {
+		t.Fatal("别的 thread 的审批不该被处理")
+	}
+	if th.PendingCount() != 0 {
+		t.Fatal("不该挂起")
+	}
+}
+
+func TestServerRequestResolvedClearsPending(t *testing.T) {
+	th := New("t1", &fakeSender{}, &fakeEmitter{})
+	th.HandleRequest(json.RawMessage(`5`), "item/fileChange/requestApproval", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"f1"
+	}`))
+	if th.PendingCount() != 1 {
+		t.Fatal("应挂起")
+	}
+	th.HandleNotification("serverRequest/resolved", json.RawMessage(`{"threadId":"t1","requestId":5}`))
+	if th.PendingCount() != 0 {
+		t.Fatal("serverRequest/resolved 后应清空")
+	}
+}
+
+func TestTurnCompletedClearsStreamsAndStatus(t *testing.T) {
+	th := New("t1", &fakeSender{}, &fakeEmitter{})
+	th.HandleNotification("turn/started", json.RawMessage(`{
+		"threadId":"t1","turn":{"id":"turn1","status":"inProgress","items":[]}
+	}`))
+	th.HandleNotification("turn/completed", json.RawMessage(`{
+		"threadId":"t1","turn":{"id":"turn1","status":"completed","durationMs":1500,"items":[]}
+	}`))
+
+	snap := th.Snapshot()
+	if len(snap.Turns) != 1 {
+		t.Fatalf("应合并成 1 个 turn，实际 %d", len(snap.Turns))
+	}
+	if snap.Turns[0].Status != "completed" {
+		t.Fatalf("turn 状态不对: %s", snap.Turns[0].Status)
+	}
+	if snap.Turns[0].DurationMs != 1500 {
+		t.Fatalf("durationMs 不对: %d", snap.Turns[0].DurationMs)
+	}
+}
+
+func TestStatusChangedUpdatesFlags(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("t1", &fakeSender{}, em)
+	th.HandleNotification("thread/status/changed", json.RawMessage(`{
+		"threadId":"t1","status":{"type":"active","activeFlags":["waitingOnApproval"]}
+	}`))
+	status, flags := th.Status()
+	if status != "active" {
+		t.Fatalf("状态不对: %s", status)
+	}
+	if len(flags) != 1 || flags[0] != "waitingOnApproval" {
+		t.Fatalf("flags 不对: %v", flags)
+	}
+}
+
+func TestPatchUpdatedWritesBackIntoItem(t *testing.T) {
+	th := New("t1", &fakeSender{}, &fakeEmitter{})
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","startedAtMs":1,
+		"item":{"id":"f1","type":"fileChange","changes":[],"status":"inProgress"}
+	}`))
+	th.HandleNotification("item/fileChange/patchUpdated", json.RawMessage(`{
+		"threadId":"t1","turnId":"turn1","itemId":"f1",
+		"changes":[{"path":"a.txt","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old\n+new"}]
+	}`))
+	snap := th.Snapshot()
+	var raw struct {
+		Changes []struct {
+			Path string `json:"path"`
+			Diff string `json:"diff"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal(snap.Turns[0].Items[0].Raw, &raw); err != nil {
+		t.Fatalf("raw 解析失败: %v", err)
+	}
+	if len(raw.Changes) != 1 || raw.Changes[0].Path != "a.txt" {
+		t.Fatalf("changes 未写回: %+v", raw)
+	}
+}
+
+func TestResumeResponseDoesNotClobberSandbox(t *testing.T) {
+	th := New("t1", nil, nil)
+	// 初始 thread/start 响应：workspaceWrite。
+	th.ApplyStartResponse(json.RawMessage(`{
+		"thread":{"id":"t1"},
+		"sandbox":{"type":"workspaceWrite","writableRoots":[]},
+		"approvalPolicy":"on-request"
+	}`), false)
+	if got := th.Meta().Sandbox; got != "workspace-write" {
+		t.Fatalf("start 后 sandbox 应为 workspace-write，实际 %s", got)
+	}
+	// resume 响应：codex 0.180.0 实测即使 workspace-write thread 也返回 readOnly。
+	th.ApplyStartResponse(json.RawMessage(`{
+		"thread":{"id":"t1"},
+		"sandbox":{"type":"readOnly","networkAccess":false}
+	}`), true)
+	if got := th.Meta().Sandbox; got != "workspace-write" {
+		t.Fatalf("resume 不应覆盖已有 sandbox，实际 %s", got)
+	}
+}
+
+func TestNewThreadMetaHasID(t *testing.T) {
+	th := New("thread-xyz", nil, nil)
+	if th.Meta().ID != "thread-xyz" {
+		t.Fatalf("新建 thread 的 Meta().ID 应为 thread-xyz，实际 %q", th.Meta().ID)
+	}
+}

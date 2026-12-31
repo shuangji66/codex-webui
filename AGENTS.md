@@ -1,0 +1,119 @@
+# AGENTS.md — codex-webui
+
+把本地 `codex` CLI 包装成可视化 Web 控制台：**单 Go 二进制**（前端产物 `go:embed` 打进去），
+后端常驻**一个** `codex app-server` 子进程（多 thread 共享，stdio JSON-RPC 2.0）；
+主对话区结构化渲染 19 种 ThreadItem、审批卡、diff、Plan 模式产物，不做终端模拟（右侧栏另提供 PTY 终端）。
+
+- 设计稿：[docs/design.md](docs/design.md)
+- 技术选型与实测数据：[docs/tech-selection.md](docs/tech-selection.md)
+- 飞牛目录授权与 fpk 部署：[docs/fnos-packaging.md](docs/fnos-packaging.md)
+
+## 1. 构建与测试
+
+```bash
+make              # 前端 vite build → 拷到 backend/internal/webui/embed → 编译 bin/codex-webui
+make test         # 后端 go test + 前端 vitest & tsc --noEmit
+make test-backend # 仅 go test ./...
+make release      # -s -w 发布构建
+```
+
+前端开发联调：
+
+```bash
+CODEX_BINARY=/path/to/codex ./bin/codex-webui -addr 127.0.0.1:8787   # 终端 1
+cd frontend && npm run dev                                        # 终端 2（5173 端口，已配 /api 与 /ws 代理）
+```
+
+## 2. 分层与目录
+
+```
+backend/
+  cmd/codexwebui/       main：装配 settings / authz / manager / hub / gateway，监听一个 TCP 端口
+  internal/
+    appserver/          JSON-RPC 2.0 客户端（conn.go 进程与 NDJSON 读写、rpc.go 请求配对与分发、retry.go 退避重试）
+    thread/             单 thread 状态（thread.go 结构与快照、items.go 19 种类型、events.go 通知归约与审批挂起）
+    manager/            app-server 子进程生命周期 + thread 池（订阅/退订、空闲回收、会话命令）
+    history/            thread/list / thread/turns/list 等历史 API 封装（不扫盘）
+    conversation/       本地 conversation id ↔ codex thread id 映射表（conversations.json）
+    gateway/            HTTP API + WebSocket（/ws、/ws/terminal）+ SPA 托管 + 双通道（unix/tcp）+ 路径围栏
+    trimapi/            飞牛 apiscope unix socket 客户端（查/撤用户授权目录，token 现读）
+    workspace/          工作区白名单（workspaces.json）+ 可写探测（落临时文件再删）
+    hub/                topic=threadID 的订阅广播；队列满的客户端直接踢掉
+    authz/              访问密码 PBKDF2 摘要 + HMAC 令牌（零第三方依赖）
+    settings/           settings.json 原子读写
+    wsframe/            最小 WebSocket（RFC 6455）帧编解码
+    fsapi/  gitctl/  terminal/   右侧栏文件/Git/PTY（不依赖 codex，也不碰 HTTP）
+    webui/              go:embed 前端产物
+frontend/
+  src/
+    transport/types.ts  前后端共享协议类型（Item.raw 是原始 ThreadItem JSON）
+    lib/items.ts        各 ThreadItem 字段解析的**唯一入口**
+    lib/approval.ts     4 类审批的展示与回包构造
+    store/threadState.ts 流式事件归约（纯函数，便于单测）
+    store/useAppStore.ts zustand 全局 store + WS 连接
+    components/         chat（消息/工具卡/审批/输入框）、layout、right、settings
+```
+
+**分层硬规矩**：
+1. `gateway` 不直接碰 `exec.Cmd`、不直接读 app-server stdout（一律走 `manager`）。
+2. `fsapi` / `gitctl` / `terminal` 不知道 HTTP 与 WS（由 `gateway` 负责围栏与鉴权）。
+3. `appserver` 不懂业务（只认 JSON-RPC id / method / params），便于用内存 Transport 单测。
+4. 同一份规则只写一次：ThreadItem 字段解析统一走 `lib/items.ts`，审批回包形状统一走 `lib/approval.ts`。
+
+## 3. 已踩过的坑（改到对应代码时别改回去）
+
+1. **`thread/start` 的 `approvalPolicy` 不能传 `""`**：空字符串会被当枚举值发出去，报
+   `unknown variant `` `-32600`。`manager.nonEmptyAny` 负责把空字符串过滤掉（`approvalPolicy`、
+   `sandboxPolicy`、`collaborationMode` 同处理）。
+2. **`thread/resume` 响应顶层的 `sandbox` 不可信**（0.180.0 实测）：`workspace-write` thread
+   resume 回来也是 `{"type":"readOnly"}`。`Thread.ApplyStartResponse(raw, fromResume)` 在
+   `fromResume=true` 时跳过 sandbox 字段，保留调用方（会话记录）传的 Sandbox。
+3. **没跑过 turn 的 thread 没有 rollout 文件**：`thread/resume` 报 `no rollout found for thread id`。
+   它其实已经被本进程加载了，Manager.ResumeThread 对此专门容错返回，不把 502 甩给前端。
+4. **thread 的 id 不能客户端指定**：新建会话先建本地草稿（`conversation.Store.CreateDraft`），
+   首次发送才 `thread/start` 并 `BindThread`。不要让「打开新建页又关掉」留下一堆空 thread。
+5. **一条 WS 只维护一个 topic**（`wsClient.topic`）：前端切换会话时重发 `subscribe`，gateway 会先
+   退订旧 topic 再订阅新 topic。多客户端同时订阅同一 thread 靠 `hub.Subscribe` 各自订阅，互不挤占。
+6. **`thread/list` 会混入子代理 thread**：`history.Store.List` 已按 `ParentThreadID != null` 过滤；
+   `syncExternalThreads` 同样过滤，侧栏不会把每个子代理显示成独立对话。
+7. **请求入口有界队列**：大量并发 `thread/start` 会返回 `-32001 Server overloaded; retry later.`，
+   重试用 `Client.CallRetry`（指数退避 + 抖动）。
+8. **文件互读**：`Thread` 里 `meta` 只在 `applyThreadJSONLocked` 中更新，并同步 `t.status`；
+   所有导出快照的方法（Snapshot / Meta）都必须持锁。
+9. **CODEX_HOME 不可写导致 app-server EOF**：飞牛 `Codex` 用户家目录 `/home/Codex` 不存在且不可写，
+   codex 默认 `$HOME/.codex` 建 SQLite 失败直接退出（同时 stderr 打 `PATH aliases: Permission denied`）。
+   所有拉起 codex 子进程的地方（`main.go` 的 manager EnvProvider、`codex_api.go` 的 login）必须走
+   `codexenv.ResolveHome` + `codexenv.ChildEnv` 保证 CODEX_HOME 真实可写。
+10. **`Not logged in` 误判**：判断登录状态不能 `Contains("logged in")`（会把 `Not logged in` 判成真），
+    必须先排除 `not logged in`；`cleanCodexOutput` 顺带过滤 stderr 的 PATH aliases WARNING 行。
+11. **Restart 必须「先起新再关旧」**：直接杀掉旧进程再拉起新二进制，一旦新版本起不来服务就永久离线。
+    `Manager.Restart` 先 `startFresh` 握手成功再切指针、关旧进程；失败时保持旧实例存活。
+12. **托管版本切换自动重启**：`/api/codex/active` 会 `SetActive` 后立即 `Restart`（失败回滚 `active`），
+    保证列表里的「运行中」徽章（读 `status.runningVersion`，注意字段名不是 `runningVer`）与后端一致。
+13. **数据目录统一为 `${TRIM_PKGVAR}`**：飞牛部署时 `defaultDataDir()` 直接返回 `${TRIM_PKGVAR}`（不带 `codex-webui` 子目录）。
+    settings / conversations / workspaces / codex 托管版本 / 默认 CODEX_HOME（`<dataDir>/codex-home`）全部落在里面；
+    子进程 `HOME` 也设为 `dataDir`；`run` 启动时会调用 `migrateLegacyDataDir` 把旧的 `<dataDir>/codex-webui/` 子目录内容平滑迁移上来。
+    **不要改回 `$HOME/.codex` 当默认 CODEX_HOME**（会造成配置/登录态落到应用数据目录之外，且飞牛包 HOME 不可写时会崩）。
+14. **TRIM_APPNAME 跨包污染**：从 SSH 终端手动启动会继承当前 shell 里别的应用（如 `ClaudeCode`）的
+    `TRIM_APPNAME`；`resolveTrimAppName` 在 `TRIM_PKGVAR` 存在时优先取 `TRIM_PKGVAR` 末级目录名作为包名。
+
+## 4. 飞牛与双通道约定
+
+1. **uid 只认 `unix` 通道的 `X-Trim-Userid`**：`ChannelHandler(ChannelUnix, base)` 包装的请求才允许读这个头；
+   TCP 通道一律拒收（防伪造他人 uid）。未经过 `ChannelHandler` 的直接单测调用默认视为 `tcp`。
+2. **unix 通道免访问密码、TCP 通道按密码鉴权**（`Server.authorized`）。
+   - **子路径（baseurl）来自环境变量**：`CODEXWEBUI_BASEURL` > `BASEURL`（`-baseurl` 仅显式传入时覆盖）；
+     `normalizeBaseURL` 统一补前导 `/`、去尾斜杠，`/` 与空串都归一为无前缀。unix socket 路径同理读
+     `CODEXWEBUI_SOCK` / `ADMIN_SOCK`。
+3. **前端所有请求走 `apiUrl()` / `wsUrl()`**（`lib/runtime.ts`，读 `<base href>`），
+   不准硬编码 `/api` 或裸 `location.host + "/ws"`，否则飞牛网关前缀下全部 404。
+4. **飞牛授权只能由用户确认**：后端 `trimapi` 只有 List / Remove，没有 Add；授予走前端
+   `lib/fnos.ts` 的 `authorizeFnosDir` / `pickFnosDir`（宿主内 SDK 桥接，宿主外路由授权 `/callback`）。
+   添加工作区遵循「能写就不申请」：先 `POST /api/fs/access` 落临时文件探测，写不进才弹授权。
+5. **回调页 `/callback` 不挂应用壳层**：`main.tsx` 用 `isAuthCallbackPath` 分流直接渲染 `AuthCallbackPage`。
+
+## 5. 前端技术栈
+
+- React 19 + TypeScript **7.1**（`tsc` 为原生 Go 编译器，要求补 `src/vite-env.d.ts` 的 `/// <reference types="vite/client" />`，否则 CSS 副作用导入报 TS2882）。
+- Vite 8 + Tailwind v4 + zustand 5.1 + `@trimjs/web-app` ^0.7.0。
+- 测试：`npx vitest run --environment node` + `npm run type-check`（`tsc --noEmit`）。

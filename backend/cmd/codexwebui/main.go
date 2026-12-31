@@ -1,0 +1,371 @@
+// codex-webui：把本地 codex CLI 包装成可视化 Web 控制台。
+//
+// 单 Go 二进制：后端拉起一个 `codex app-server` 子进程（stdio JSON-RPC），
+// 前端产物 go:embed 打进去，支持两条入口：
+//   - unix socket（飞牛网关反代，前缀 baseurl，免访问密码，可信 X-Trim-Userid）
+//   - TCP 端口（直连，访问密码可选）
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"codexwebui/backend/internal/authz"
+	"codexwebui/backend/internal/codexbin"
+	"codexwebui/backend/internal/codexenv"
+	"codexwebui/backend/internal/conversation"
+	"codexwebui/backend/internal/gateway"
+	"codexwebui/backend/internal/history"
+	"codexwebui/backend/internal/hub"
+	"codexwebui/backend/internal/manager"
+	"codexwebui/backend/internal/settings"
+	"codexwebui/backend/internal/terminal"
+	"codexwebui/backend/internal/trimapi"
+	"codexwebui/backend/internal/webui"
+	"codexwebui/backend/internal/workspace"
+)
+
+var version = "dev"
+
+func main() {
+	// 子路径（baseurl）与 unix socket 路径默认从环境变量获取：
+	//   子路径：CODEXWEBUI_BASEURL > BASEURL（飞牛启动脚本注入的环境变量名）。
+	//   socket：CODEXWEBUI_SOCK > CODEXWEBUI_ADMIN_SOCK > ADMIN_SOCK。
+	// 只有显式传了 -baseurl / -sock 才覆盖环境变量（用 flag.Visit 区分「没传」和「传了空串」）。
+	addr := flag.String("addr", envOr("CODEXWEBUI_ADDR", "127.0.0.1:8787"), "TCP 监听地址")
+	dataDir := flag.String("data-dir", envOr("CODEXWEBUI_DATA_DIR", defaultDataDir()), "数据目录")
+	codexBin := flag.String("codex-bin", envOr("CODEX_BINARY", ""), "codex 可执行文件路径")
+	sockPath := flag.String("sock", sockFromEnv(), "unix socket 监听路径（默认读 CODEXWEBUI_SOCK / ADMIN_SOCK 环境变量）")
+	baseURL := flag.String("baseurl", baseURLFromEnv(), "unix 通道子路径前缀（默认读 CODEXWEBUI_BASEURL / BASEURL 环境变量）")
+	flag.Parse()
+
+	explicitBase, explicitSock := false, false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "baseurl":
+			explicitBase = true
+		case "sock":
+			explicitSock = true
+		}
+	})
+	if !explicitBase {
+		*baseURL = baseURLFromEnv()
+	}
+	if !explicitSock {
+		*sockPath = sockFromEnv()
+	}
+
+	if err := run(*addr, *dataDir, *codexBin, *sockPath, *baseURL); err != nil {
+		log.Fatalf("启动失败: %v", err)
+	}
+}
+
+func run(addr, dataDir, codexBin, sockPath, baseURL string) error {
+	baseURL = normalizeBaseURL(baseURL)
+	// 旧版本在飞牛下默认把数据放在 ${TRIM_PKGVAR}/codex-webui/ 子目录里；现在统一收敛到
+	// ${TRIM_PKGVAR} 根目录。启动时做一次平滑迁移（只搬根目录还没有的条目，绝不覆盖）。
+	if pv := strings.TrimRight(strings.TrimSpace(os.Getenv("TRIM_PKGVAR")), "/"); pv != "" && filepath.Clean(dataDir) == pv {
+		migrateLegacyDataDir(filepath.Join(pv, "codex-webui"), pv)
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return err
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	st, err := settings.Open(settingsPath)
+	if err != nil {
+		return fmt.Errorf("打开配置失败: %w", err)
+	}
+	cfg := st.Get()
+	// codex 二进制解析优先级：显式 -codex-bin / CODEX_BINARY > settings.CodexBinary > 托管版本 > PATH("codex")。
+	// 托管版本路径做成动态函数，切换版本并重启 app-server 后立刻生效。
+	cm, err := codexbin.Open(filepath.Join(dataDir, "codex", "versions"))
+	if err != nil {
+		return fmt.Errorf("初始化 codex 版本托管失败: %w", err)
+	}
+	resolveBin := func() string {
+		if codexBin != "" {
+			return codexBin
+		}
+		if b := st.Get().CodexBinary; b != "" {
+			return b
+		}
+		if managed, err := cm.BinPath(); err == nil && managed != "" {
+			return managed
+		}
+		return "codex"
+	}
+	bin := resolveBin()
+
+	guard, err := authz.NewGuard(cfg.AccessPasswordHash, cfg.AccessPasswordSalt)
+	if err != nil {
+		return err
+	}
+
+	h := hub.New()
+	resolveEnv := func() []string {
+		b := resolveBin()
+		home := resolveDataCodexHome(st.Get().CodexHome, dataDir)
+		env := codexenv.ChildEnv(home, b)
+		// 飞牛部署下把子进程 HOME 也指到数据根目录：缓存、~/.config 等全部落在 ${TRIM_PKGVAR} 里。
+		if pv := strings.TrimSpace(os.Getenv("TRIM_PKGVAR")); pv != "" {
+			out := env[:0]
+			for _, kv := range env {
+				if !strings.HasPrefix(kv, "HOME=") {
+					out = append(out, kv)
+				}
+			}
+			env = append(out, "HOME="+dataDir)
+		}
+		return env
+	}
+	mgr := manager.New(manager.Options{
+		Binary:          bin,
+		Env:             resolveEnv(),
+		EnvProvider:     resolveEnv,
+		ClientVersion:   version,
+		ExperimentalApi: true,
+		Emitter:         h,
+		BinaryProvider:  resolveBin,
+	})
+	if err := mgr.Start(); err != nil {
+		log.Printf("app-server 启动失败（稍后重试）: %v", err)
+	}
+	defer mgr.Close()
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			mgr.ReclaimIdle(30 * time.Minute)
+		}
+	}()
+
+	convs, err := conversation.Open(filepath.Join(dataDir, "conversations.json"))
+	if err != nil {
+		return fmt.Errorf("打开会话记录失败: %w", err)
+	}
+
+	// 工作区白名单：seed 用默认 cwd 或环境变量。
+	seed := cfg.DefaultCwd
+	if seed == "" {
+		seed = os.Getenv("CODEXWEBUI_PROJECTS_ROOT")
+	}
+	if seed == "" {
+		seed, _ = os.Getwd()
+	}
+	wsStore, err := workspace.Open(filepath.Join(dataDir, "workspaces.json"), seed)
+	if err != nil {
+		return err
+	}
+
+	// 飞牛目录授权接口（apiscope unix socket）。非飞牛部署也能启动。
+	appName := resolveTrimAppName()
+	trimSock := strings.TrimSpace(os.Getenv("CODEXWEBUI_TRIM_SOCKET"))
+	dirAuth := trimapi.New(trimSock, appName, func() string { return os.Getenv("TRIM_API_TOKEN") })
+
+	assets, _ := webui.FS()
+	srv := gateway.New(gateway.Deps{
+		Settings:      st,
+		Guard:         guard,
+		Hub:           h,
+		Manager:       mgr,
+		History:       history.New(mgr.Caller()),
+		Conversations: convs,
+		Terminals:     terminal.NewManager(),
+		DataDir:       dataDir,
+		DirAuth:       dirAuth,
+		DirsProtected: gateway.ProtectedDirs(dataDir, cfg.CodexHome),
+		Workspaces:    wsStore,
+		BaseURL:       baseURL,
+		TrimApp:       appName,
+		CodexBin:      cm,
+		CodexBinary:   resolveBin,
+		Version:       version,
+		Assets:        assets,
+	})
+
+	ctx, stopSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSig()
+
+	errCh := make(chan error, 2)
+	tcpEnabled := addr != "" && os.Getenv("CODEXWEBUI_TCP_OFF") != "1"
+	if tcpEnabled {
+		go func() {
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				errCh <- fmt.Errorf("TCP 监听 %s 失败: %w", addr, err)
+				return
+			}
+			httpSrv := &http.Server{Handler: srv.ChannelHandler(gateway.ChannelTCP, ""), ReadHeaderTimeout: 10 * time.Second}
+			go func() {
+				<-ctx.Done()
+				_ = httpSrv.Close()
+			}()
+			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+		log.Printf("codex-webui %s 监听 tcp %s", version, addr)
+	}
+
+	if sockPath != "" {
+		_ = os.Remove(sockPath)
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			return fmt.Errorf("unix socket 监听 %s 失败: %w", sockPath, err)
+		}
+		if err := os.Chmod(sockPath, 0o666); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("chmod socket: %w", err)
+		}
+		defer os.Remove(sockPath)
+		go func() {
+			httpSrv := &http.Server{Handler: srv.ChannelHandler(gateway.ChannelUnix, baseURL), ReadHeaderTimeout: 10 * time.Second}
+			go func() {
+				<-ctx.Done()
+				_ = httpSrv.Close()
+			}()
+			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+		log.Printf("codex-webui %s 监听 unix socket %s（前缀 %s）", version, sockPath, baseURL)
+	}
+
+	if !tcpEnabled && sockPath == "" {
+		return errors.New("TCP 与 unix socket 都没监听")
+	}
+
+	select {
+	case err := <-errCh:
+		stopSig()
+		return err
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// baseURLFromEnv 从环境变量读取网关子路径：
+// CODEXWEBUI_BASEURL 优先，其次通用的 BASEURL（飞牛启动脚本注入的变量名）。
+func baseURLFromEnv() string {
+	if v := strings.TrimSpace(os.Getenv("CODEXWEBUI_BASEURL")); v != "" {
+		return normalizeBaseURL(v)
+	}
+	return normalizeBaseURL(os.Getenv("BASEURL"))
+}
+
+// sockFromEnv 读取 unix socket 监听路径（CODEXWEBUI_SOCK > CODEXWEBUI_ADMIN_SOCK > ADMIN_SOCK）。
+func sockFromEnv() string {
+	for _, k := range []string{"CODEXWEBUI_SOCK", "CODEXWEBUI_ADMIN_SOCK", "ADMIN_SOCK"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// normalizeBaseURL 规范化子路径：补前导斜杠、去尾斜杠；空或 "/" 表示无前缀。
+func normalizeBaseURL(b string) string {
+	b = strings.TrimSpace(b)
+	if b == "" || b == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(b, "/") {
+		b = "/" + b
+	}
+	return strings.TrimRight(b, "/")
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func defaultDataDir() string {
+	// 飞牛部署统一把数据根目录定为 ${TRIM_PKGVAR}：settings、会话映射、工作区白名单、
+	// 托管 codex 版本与 CODEX_HOME 全部直接落在这个目录下，不再另建 codex-webui/ 子目录。
+	if v := strings.TrimSpace(os.Getenv("TRIM_PKGVAR")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if v := os.Getenv("XDG_DATA_HOME"); v != "" {
+		return filepath.Join(v, "codex-webui")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".codex-webui"
+	}
+	return filepath.Join(home, ".local", "share", "codex-webui")
+}
+
+// resolveTrimAppName 解析飞牛包 appname（路由授权、apiscope 调用都要用对）。
+//
+// 防坑：从终端手动启动二进制时会继承 shell 里其它应用的 TRIM_APPNAME（例如 ClaudeCode）。
+// 判据：飞牛包数据目录 TRIM_PKGVAR（形如 /vol1/@appdata/Codex）的末级目录名就是包名；
+// 两者都在且不一致时以 TRIM_PKGVAR 为准。
+func resolveTrimAppName() string {
+	if v := strings.TrimSpace(os.Getenv("CODEXWEBUI_TRIM_APP")); v != "" {
+		return v
+	}
+	trimApp := strings.TrimSpace(os.Getenv("TRIM_APPNAME"))
+	pv := strings.TrimSpace(os.Getenv("TRIM_PKGVAR"))
+	if pv != "" && filepath.IsAbs(pv) {
+		// TRIM_PKGVAR 末级目录名就是飞牛包名（例如 /vol1/@appdata/Codex → Codex），
+		// 比可能被父 shell 污染的 TRIM_APPNAME 更可靠。
+		return filepath.Base(strings.TrimRight(pv, "/"))
+	}
+	if trimApp != "" {
+		return trimApp
+	}
+	return "Codex"
+}
+
+// resolveDataCodexHome 决定传给 codex 子进程的 CODEX_HOME：
+//   - 用户在设置里显式指定了 CodexHome → 用它的（只要可写）；
+//   - 否则默认用 <数据目录>/codex-home（在飞牛下即 ${TRIM_PKGVAR}/codex-home），
+//     保证 codex 的配置、登录态、SQLite 与 rollout 会话文件全部落在数据根目录里，不污染系统家目录。
+func resolveDataCodexHome(explicit, dataDir string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return codexenv.ResolveHome(explicit, dataDir)
+	}
+	dir := filepath.Join(dataDir, "codex-home")
+	if err := os.MkdirAll(dir, 0o700); err == nil {
+		return dir
+	}
+	return codexenv.ResolveHome("", dataDir)
+}
+
+// migrateLegacyDataDir 把旧子目录 ${TRIM_PKGVAR}/codex-webui/ 下的条目搬到数据根目录。
+// 跳过目标已存在的条目（重名文件留 .migrated 提示而不是覆盖用户新配置）。
+func migrateLegacyDataDir(legacyDir, targetDir string) {
+	entries, err := os.ReadDir(legacyDir)
+	if err != nil {
+		return // 没有旧目录：最常见路径，直接返回
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == ".gitkeep" {
+			continue
+		}
+		src := filepath.Join(legacyDir, name)
+		dst := filepath.Join(targetDir, name)
+		if _, err := os.Stat(dst); err == nil {
+			continue // 根目录已有同名项，保留根目录的新数据
+		}
+		if err := os.Rename(src, dst); err != nil {
+			log.Printf("迁移旧数据目录项 %s 失败（已保留在旧目录）: %v", name, err)
+		}
+	}
+}

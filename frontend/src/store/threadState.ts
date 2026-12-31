@@ -1,0 +1,296 @@
+import type { Item, PendingApproval, Snapshot, Turn } from "../transport/types";
+
+// 线程实时状态：turns 保持后端的顺序与结构，delta 直接叠加在对应 item 的 raw 上。
+export interface ThreadState {
+  snapshot: Snapshot | null;
+  pending: PendingApproval[];
+}
+
+export function initialThreadState(): ThreadState {
+  return { snapshot: null, pending: [] };
+}
+
+export function applySnapshot(snap: Snapshot): ThreadState {
+  return {
+    snapshot: structuredClone(snap),
+    pending: [...(snap.pending ?? [])],
+  };
+}
+
+// applyEvent 处理一条服务端推送（kind + data），返回新状态（不可变更新）。
+export function applyEvent(state: ThreadState, kind: string, data: unknown): ThreadState {
+  const d = (data ?? {}) as Record<string, unknown>;
+
+  switch (kind) {
+    case "snapshot": {
+      const snap = data as Snapshot;
+      return applySnapshot(snap);
+    }
+
+    case "turn/started":
+    case "turn/completed": {
+      if (!state.snapshot) return state;
+      const turnPayload = (d.turn ?? d) as {
+        id: string;
+        status: string;
+        items?: Item[];
+        durationMs?: number | null;
+        startedAt?: number | null;
+        completedAt?: number | null;
+        error?: { message?: string } | null;
+      };
+      if (!turnPayload?.id) return state;
+      const snap = structuredClone(state.snapshot);
+      const turns = snap.turns;
+      const idx = turns.findIndex((t) => t.id === turnPayload.id);
+      if (idx >= 0) {
+        const cur = turns[idx];
+        cur.status = turnPayload.status;
+        if (turnPayload.durationMs != null) cur.durationMs = turnPayload.durationMs;
+        if (turnPayload.startedAt != null) cur.startedAt = turnPayload.startedAt;
+        if (turnPayload.completedAt != null) cur.completedAt = turnPayload.completedAt;
+        if (turnPayload.error?.message) cur.error = turnPayload.error.message;
+        // 完成时若服务端带了 items 则对齐（保留本地已渲染 item）。
+        if (turnPayload.items?.length) {
+          for (const it of turnPayload.items) {
+            mergeItem(cur, it);
+          }
+        }
+      } else {
+        turns.push({
+          id: turnPayload.id,
+          status: turnPayload.status,
+          startedAt: turnPayload.startedAt ?? undefined,
+          items: turnPayload.items ?? [],
+        });
+      }
+      // turn 结束时清理挂起审批里属于该轮的项（服务端通常也会发 serverRequest/resolved）。
+      const nextPending = kind === "turn/completed"
+        ? state.pending.filter((p) => p.turnId !== turnPayload.id)
+        : state.pending;
+      return { snapshot: snap, pending: nextPending };
+    }
+
+    case "item/started": {
+      if (!state.snapshot) return state;
+      const item = d.item as Item | undefined;
+      const turnId = (d.turnId as string) || "";
+      if (!item?.id) return state;
+      const snap = structuredClone(state.snapshot);
+      const turn = ensureTurn(snap.turns, turnId);
+      item.startedAtMs = (d.startedAtMs as number) ?? item.startedAtMs;
+      const idx = turn.items.findIndex((i) => i.id === item.id);
+      if (idx >= 0) turn.items[idx] = item;
+      else turn.items.push(item);
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "item/completed": {
+      if (!state.snapshot) return state;
+      const item = d.item as Item | undefined;
+      const turnId = (d.turnId as string) || "";
+      if (!item?.id) return state;
+      const snap = structuredClone(state.snapshot);
+      const turn = ensureTurn(snap.turns, turnId);
+      item.completedAtMs = (d.completedAtMs as number) ?? item.completedAtMs;
+      mergeItem(turn, item);
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "item/delta": {
+      if (!state.snapshot) return state;
+      const itemId = d.itemId as string;
+      const kindOfDelta = d.kind as string;
+      const delta = (d.delta as string) || "";
+      if (!itemId) return state;
+      const snap = structuredClone(state.snapshot);
+      applyDeltaToSnapshot(snap, itemId, kindOfDelta, delta);
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "item/fileChange/patchUpdated": {
+      if (!state.snapshot) return state;
+      const itemId = d.itemId as string;
+      const changes = d.changes;
+      const snap = structuredClone(state.snapshot);
+      const found = findItem(snap.turns, itemId);
+      if (found) found.raw.changes = changes;
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "approval/request": {
+      const pa = data as PendingApproval;
+      if (!pa?.requestId) return state;
+      if (state.pending.some((p) => p.requestId === pa.requestId)) return state;
+      return { snapshot: state.snapshot, pending: [...state.pending, pa] };
+    }
+
+    case "approval/resolved": {
+      const reqId = d.requestId;
+      const key = typeof reqId === "string" ? reqId : String(reqId ?? "");
+      return {
+        snapshot: state.snapshot,
+        pending: state.pending.filter((p) => p.requestId !== key && String(p.requestId) !== key),
+      };
+    }
+
+    case "turn/diff/updated": {
+      if (!state.snapshot) return state;
+      const snap = structuredClone(state.snapshot);
+      snap.diff = (d.diff as string) ?? "";
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "turn/plan/updated": {
+      if (!state.snapshot) return state;
+      const snap = structuredClone(state.snapshot);
+      snap.plan = d as unknown as Snapshot["plan"];
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "thread/tokenUsage/updated": {
+      if (!state.snapshot) return state;
+      const snap = structuredClone(state.snapshot);
+      snap.tokenUsage = data as Snapshot["tokenUsage"];
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "thread/status/changed": {
+      if (!state.snapshot) return state;
+      const snap = structuredClone(state.snapshot);
+      snap.status = (d.status as string) || snap.status;
+      snap.activeFlags = (d.activeFlags as string[]) ?? [];
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    case "thread/name/updated":
+    case "thread/settings/updated": {
+      if (!state.snapshot) return state;
+      const snap = structuredClone(state.snapshot);
+      if (kind === "thread/name/updated") {
+        const n = d.threadName as string | null;
+        if (n != null) snap.meta.name = n;
+      } else {
+        const ts = d as Record<string, unknown>;
+        if (typeof ts.model === "string") snap.meta.model = ts.model;
+        if (ts.sandboxPolicy && typeof ts.sandboxPolicy === "object") {
+          const t = (ts.sandboxPolicy as { type?: string }).type;
+          if (t) snap.meta.sandbox = sandboxPolicyTypeToMode(t);
+        }
+        if (ts.collaborationMode && typeof ts.collaborationMode === "object") {
+          const m = (ts.collaborationMode as { mode?: string }).mode;
+          if (m) snap.meta.collaborationMode = m;
+        }
+      }
+      return { snapshot: snap, pending: state.pending };
+    }
+
+    default:
+      return state;
+  }
+}
+
+function ensureTurn(turns: Turn[], turnId: string): Turn {
+  let t = turns.find((x) => x.id === turnId);
+  if (!t) {
+    // 没收到 turn/started 时（如断线重连后只补了 item），兜底建一个 turn。
+    t = { id: turnId || `local-${Date.now()}`, status: "inProgress", items: [] };
+    turns.push(t);
+  }
+  return t;
+}
+
+function mergeItem(turn: Turn, item: Item) {
+  const idx = turn.items.findIndex((i) => i.id === item.id);
+  if (idx >= 0) {
+    if (!item.startedAtMs) item.startedAtMs = turn.items[idx].startedAtMs;
+    turn.items[idx] = item;
+  } else {
+    turn.items.push(item);
+  }
+}
+
+function findItem(turns: Turn[], itemId: string): Item | undefined {
+  for (const t of turns) {
+    const it = t.items.find((i) => i.id === itemId);
+    if (it) return it;
+  }
+  return undefined;
+}
+
+// applyDeltaToSnapshot 把 delta 叠到 item.raw 对应字段上。
+// 注意：item 还没在 turns 里（item/started 未达）时创建占位 item，避免丢字。
+function applyDeltaToSnapshot(snap: Snapshot, itemId: string, kind: string, delta: string) {
+  let it = findItem(snap.turns, itemId);
+  if (!it) {
+    // 没有 turn 归属信息时，先放进最后一个 turn（或新建一个）。
+    let last = snap.turns[snap.turns.length - 1];
+    if (!last) {
+      last = { id: "live", status: "inProgress", items: [] };
+      snap.turns.push(last);
+    }
+    it = { id: itemId, type: deltaTypeFor(kind), raw: { id: itemId, type: deltaTypeFor(kind) } };
+    last.items.push(it);
+  }
+  switch (kind) {
+    case "agentMessage":
+      it.raw.text = String(it.raw.text ?? "") + delta;
+      break;
+    case "reasoning": {
+      // reasoning 的正文在 content[] 里（reasoning_text）。
+      const content = Array.isArray(it.raw.content) ? (it.raw.content as Record<string, unknown>[]) : [];
+      if (content.length === 0) {
+        it.raw.content = [{ type: "reasoning_text", text: delta }];
+      } else {
+        const lastEl = content[content.length - 1];
+        lastEl.text = String(lastEl.text ?? "") + delta;
+        it.raw.content = content;
+      }
+      break;
+    }
+    case "reasoningSummary": {
+      const summary = Array.isArray(it.raw.summary) ? (it.raw.summary as Record<string, unknown>[]) : [];
+      if (summary.length === 0) {
+        it.raw.summary = [{ type: "summary_text", text: delta }];
+      } else {
+        const lastEl = summary[summary.length - 1];
+        lastEl.text = String(lastEl.text ?? "") + delta;
+        it.raw.summary = summary;
+      }
+      break;
+    }
+    case "commandOutput":
+      it.raw.aggregatedOutput = String(it.raw.aggregatedOutput ?? "") + delta;
+      break;
+    case "plan":
+      it.raw.text = String(it.raw.text ?? "") + delta;
+      break;
+    default:
+      break;
+  }
+}
+
+function deltaTypeFor(kind: string): Item["type"] {
+  switch (kind) {
+    case "reasoning":
+    case "reasoningSummary":
+      return "reasoning";
+    case "commandOutput":
+      return "commandExecution";
+    case "plan":
+      return "plan";
+    default:
+      return "agentMessage";
+  }
+}
+
+function sandboxPolicyTypeToMode(t: string): string {
+  switch (t.toLowerCase()) {
+    case "workspacewrite":
+      return "workspace-write";
+    case "dangerfullaccess":
+      return "danger-full-access";
+    default:
+      return "read-only";
+  }
+}

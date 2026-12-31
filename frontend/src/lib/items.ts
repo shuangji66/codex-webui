@@ -1,0 +1,247 @@
+import type { Item } from "../transport/types";
+
+// 这里是从原始 ThreadItem JSON 取字段的唯一入口。
+// 19 种类型按用途分组渲染，但解析规则只写这一份，不散落在组件里。
+
+export function str(v: unknown): string {
+  return typeof v === "string" ? v : v == null ? "" : String(v);
+}
+
+export function num(v: unknown): number | undefined {
+  return typeof v === "number" ? v : undefined;
+}
+
+export function strArr(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** userMessage 的文本拼接。 */
+export function userMessageText(it: Item): string {
+  const content = it.raw.content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((c): c is Record<string, unknown> => !!c && typeof c === "object")
+    .filter((c) => c.type === "text")
+    .map((c) => str(c.text))
+    .join("");
+}
+
+/** userMessage 的本地图片附件路径。 */
+export function userLocalImages(it: Item): string[] {
+  const content = it.raw.content;
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((c): c is Record<string, unknown> => !!c && typeof c === "object")
+    .filter((c) => c.type === "localImage")
+    .map((c) => str(c.path))
+    .filter(Boolean);
+}
+
+export function agentMessageText(it: Item): string {
+  return str(it.raw.text);
+}
+
+/** reasoning 的摘要文本（summary[] 的 text）与正文文本（content[] 的 text）。 */
+export function reasoningText(it: Item): { summary: string; content: string } {
+  const summary = Array.isArray(it.raw.summary)
+    ? it.raw.summary
+        .map((s) => (s && typeof s === "object" ? str((s as Record<string, unknown>).text) : ""))
+        .join("\n")
+    : "";
+  const content = Array.isArray(it.raw.content)
+    ? it.raw.content
+        .map((s) => (s && typeof s === "object" ? str((s as Record<string, unknown>).text) : ""))
+        .join("\n")
+    : "";
+  return { summary, content };
+}
+
+export interface CommandView {
+  command: string;
+  cwd: string;
+  status: string;
+  exitCode?: number;
+  output: string;
+  durationMs?: number;
+  scriptPath?: string;
+}
+
+export function commandView(it: Item): CommandView {
+  return {
+    command: str(it.raw.command),
+    cwd: str(it.raw.cwd),
+    status: str(it.raw.status) || "inProgress",
+    exitCode: num(it.raw.exitCode),
+    output: str(it.raw.aggregatedOutput),
+    durationMs: num(it.raw.durationMs),
+    scriptPath: str(it.raw.scriptPath) || undefined,
+  };
+}
+
+export interface FileChangeView {
+  path: string;
+  kind: string;
+  diff: string;
+  movePath?: string;
+}
+
+/** fileChange 的 changes[]（kind 可能是 {type:"add"|"delete"|"update"} 或字符串）。 */
+export function fileChangeView(it: Item): FileChangeView[] {
+  const changes = it.raw.changes;
+  if (!Array.isArray(changes)) return [];
+  return changes
+    .filter((c): c is Record<string, unknown> => !!c && typeof c === "object")
+    .map((c) => {
+      let kind = "";
+      let movePath: string | undefined;
+      if (typeof c.kind === "string") kind = c.kind;
+      else if (c.kind && typeof c.kind === "object") {
+        const k = c.kind as Record<string, unknown>;
+        kind = str(k.type);
+        movePath = str(k.move_path) || undefined;
+      }
+      return {
+        path: str(c.path),
+        kind,
+        diff: str(c.diff),
+        movePath,
+      };
+    });
+}
+
+export function fileChangeStatus(it: Item): string {
+  return str(it.raw.status) || "inProgress";
+}
+
+/** MCP / dynamic / 其它工具调用的通用视图。 */
+export function genericToolView(it: Item): {
+  title: string;
+  subtitle: string;
+  input: string;
+  output: string;
+  status: string;
+  error: string;
+} {
+  switch (it.type) {
+    case "mcpToolCall":
+      return {
+        title: `${str(it.raw.server)} / ${str(it.raw.tool)}`,
+        subtitle: "MCP 工具",
+        input: prettyJSON(it.raw.arguments),
+        output: prettyJSON(it.raw.result),
+        status: str(it.raw.status) || "inProgress",
+        error: str(it.raw.error),
+      };
+    case "dynamicToolCall":
+      return {
+        title: `${str(it.raw.namespace)}${it.raw.namespace ? "." : ""}${str(it.raw.tool)}`,
+        subtitle: "动态工具",
+        input: prettyJSON(it.raw.arguments),
+        output: prettyJSON(it.raw.contentItems),
+        status: str(it.raw.status) || "inProgress",
+        error: "",
+      };
+    case "functionCallOutput":
+      return {
+        title: `${str(it.raw.namespace)}${it.raw.namespace ? "." : ""}${str(it.raw.name)}`,
+        subtitle: "工具输出",
+        input: "",
+        output: str(it.raw.output) || prettyJSON(it.raw.output),
+        status: "completed",
+        error: "",
+      };
+    default:
+      return { title: it.type, subtitle: "", input: "", output: prettyJSON(it.raw), status: "", error: "" };
+  }
+}
+
+export function prettyJSON(v: unknown): string {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  try {
+    return JSON.stringify(v, null, 2);
+  } catch {
+    return String(v);
+  }
+}
+
+/** collabAgentToolCall 的视图（9 个协作工具）。 */
+export interface CollabView {
+  tool: string;
+  status: string;
+  prompt: string;
+  model: string;
+  senderThreadId: string;
+  receiverThreadIds: string[];
+  agents: Array<{ threadId: string; status: string; message: string }>;
+}
+
+export function collabView(it: Item): CollabView {
+  const agentsStates = (it.raw.agentsStates ?? {}) as Record<string, unknown>;
+  const agents: CollabView["agents"] = [];
+  for (const [tid, v] of Object.entries(agentsStates)) {
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      agents.push({ threadId: tid, status: str(o.status), message: str(o.message) });
+    } else {
+      agents.push({ threadId: tid, status: str(v), message: "" });
+    }
+  }
+  return {
+    tool: str(it.raw.tool),
+    status: str(it.raw.status) || "inProgress",
+    prompt: str(it.raw.prompt),
+    model: str(it.raw.model),
+    senderThreadId: str(it.raw.senderThreadId),
+    receiverThreadIds: strArr(it.raw.receiverThreadIds),
+    agents,
+  };
+}
+
+/** subAgentActivity 视图。 */
+export function subAgentActivityView(it: Item): { agentPath: string; agentThreadId: string; kind: string } {
+  return {
+    agentPath: str(it.raw.agentPath),
+    agentThreadId: str(it.raw.agentThreadId),
+    kind: str(it.raw.kind),
+  };
+}
+
+/** webSearch 视图：action 的 query / queries / url。 */
+export function webSearchView(it: Item): { query: string; actionType: string; url: string } {
+  const action = (it.raw.action ?? {}) as Record<string, unknown>;
+  const qs = strArr(action?.queries);
+  const query = str(it.raw.query) || str(action?.query) || (qs.length ? qs.join("; ") : "");
+  return {
+    query,
+    actionType: str(action?.type) || "search",
+    url: str(action?.url),
+  };
+}
+
+/** sleep 视图。 */
+export function sleepView(it: Item): number {
+  return num(it.raw.durationMs) ?? 0;
+}
+
+/** imageView 路径。 */
+export function imageViewPath(it: Item): string {
+  return str(it.raw.path);
+}
+
+/** plan item 文本（Plan 模式 <proposed_plan> 的流式产物，或 plan item）。 */
+export function planItemText(it: Item): string {
+  return str(it.raw.text);
+}
+
+/** hookPrompt 文本。 */
+export function hookPromptText(it: Item): string {
+  if (!Array.isArray(it.raw.fragments)) return "";
+  return it.raw.fragments
+    .map((f) => (f && typeof f === "object" ? str((f as Record<string, unknown>).text) : str(f)))
+    .join("");
+}
+
+export function isFinished(status: string): boolean {
+  return status !== "inProgress" && status !== "pendingInit" && status !== "running";
+}

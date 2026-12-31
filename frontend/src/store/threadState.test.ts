@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { applyEvent, applySnapshot, initialThreadState } from "./threadState";
+import type { Snapshot } from "../transport/types";
+
+function baseSnap(): Snapshot {
+  return {
+    meta: { id: "t1" },
+    status: "idle",
+    turns: [],
+    pending: [],
+  };
+}
+
+describe("threadState", () => {
+  it("空状态先 applySnapshot 再接收 item", () => {
+    let s = initialThreadState();
+    s = applyEvent(s, "item/started", {
+      turnId: "turn1",
+      startedAtMs: 10,
+      item: { id: "i1", type: "agentMessage", raw: { id: "i1", type: "agentMessage", text: "" } },
+    });
+    expect(s.snapshot).toBeNull();
+  });
+
+  it("agentMessage delta 累积，completed 用权威文本覆盖", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "item/started", {
+      turnId: "turn1",
+      startedAtMs: 10,
+      item: { id: "i1", type: "agentMessage", raw: { id: "i1", type: "agentMessage", text: "" } },
+    });
+    s = applyEvent(s, "item/delta", { itemId: "i1", kind: "agentMessage", delta: "你好" });
+    s = applyEvent(s, "item/delta", { itemId: "i1", kind: "agentMessage", delta: "，世界" });
+
+    expect(s.snapshot!.turns[0].items[0].raw.text).toBe("你好，世界");
+
+    s = applyEvent(s, "item/completed", {
+      turnId: "turn1",
+      completedAtMs: 50,
+      item: { id: "i1", type: "agentMessage", raw: { id: "i1", type: "agentMessage", text: "你好，世界！" } },
+    });
+    expect(s.snapshot!.turns[0].items).toHaveLength(1);
+    expect(s.snapshot!.turns[0].items[0].raw.text).toBe("你好，世界！");
+    expect(s.snapshot!.turns[0].items[0].completedAtMs).toBe(50);
+    expect(s.snapshot!.turns[0].items[0].startedAtMs).toBe(10);
+  });
+
+  it("delta 早于 item/started 到达时不丢字", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "item/delta", { itemId: "i9", kind: "agentMessage", delta: "第一段" });
+    expect(s.snapshot!.turns.length).toBe(1);
+    expect(s.snapshot!.turns[0].items[0].raw.text).toBe("第一段");
+  });
+
+  it("commandOutput delta 追加到 aggregatedOutput", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "item/started", {
+      turnId: "t",
+      item: { id: "c1", type: "commandExecution", raw: { id: "c1", type: "commandExecution", status: "inProgress" } },
+    });
+    s = applyEvent(s, "item/delta", { itemId: "c1", kind: "commandOutput", delta: "out\n" });
+    expect(s.snapshot!.turns[0].items[0].raw.aggregatedOutput).toBe("out\n");
+  });
+
+  it("审批挂起去重，resolved 移除", () => {
+    let s = applySnapshot(baseSnap());
+    const pa = { requestId: "7", method: "item/commandExecution/requestApproval", params: {}, receivedAtMs: 1 };
+    s = applyEvent(s, "approval/request", pa);
+    s = applyEvent(s, "approval/request", pa);
+    expect(s.pending).toHaveLength(1);
+    s = applyEvent(s, "approval/resolved", { requestId: 7 });
+    expect(s.pending).toHaveLength(0);
+  });
+
+  it("turn/completed 清理该轮的挂起审批", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "approval/request", {
+      requestId: "8",
+      method: "item/fileChange/requestApproval",
+      params: {},
+      turnId: "turn1",
+      receivedAtMs: 1,
+    });
+    s = applyEvent(s, "turn/completed", { turn: { id: "turn1", status: "completed", items: [] } });
+    expect(s.pending).toHaveLength(0);
+    expect(s.snapshot!.turns[0].status).toBe("completed");
+  });
+
+  it("thread/status/changed 更新状态与 activeFlags", () => {
+    let s = applySnapshot(baseSnap());
+    s = applyEvent(s, "thread/status/changed", { status: "active", activeFlags: ["waitingOnApproval"] });
+    expect(s.snapshot!.status).toBe("active");
+    expect(s.snapshot!.activeFlags).toContain("waitingOnApproval");
+  });
+});

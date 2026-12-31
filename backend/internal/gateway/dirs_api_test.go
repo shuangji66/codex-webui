@@ -1,0 +1,189 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"codexwebui/backend/internal/authz"
+	"codexwebui/backend/internal/codexbin"
+	"codexwebui/backend/internal/settings"
+	"codexwebui/backend/internal/workspace"
+)
+
+type fakeDirAuth struct {
+	dirs    []string
+	removed []string
+}
+
+func (f *fakeDirAuth) List(uid int) ([]string, error) {
+	if f.dirs == nil {
+		return []string{}, nil
+	}
+	return f.dirs, nil
+}
+
+func (f *fakeDirAuth) Remove(uid int, p string) error {
+	f.removed = append(f.removed, p)
+	out := []string{}
+	for _, d := range f.dirs {
+		if d != p {
+			out = append(out, d)
+		}
+	}
+	f.dirs = out
+	return nil
+}
+
+func newChannelServer(t *testing.T, passwordHash, passwordSalt string, da DirAuth) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := settings.Open(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := authz.NewGuard(passwordHash, passwordSalt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.Open(filepath.Join(dir, "workspaces.json"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(Deps{
+		Settings:      st,
+		Guard:         g,
+		Workspaces:    ws,
+		DirAuth:       da,
+		DirsProtected: ProtectedDirs(dir, dir),
+	})
+}
+
+func TestTCPChannelRejectsSpoofedTrimUID(t *testing.T) {
+	da := &fakeDirAuth{dirs: []string{"/vol1/a"}}
+	s := newChannelServer(t, "", "", da)
+	h := s.ChannelHandler(ChannelTCP, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/dirs", nil)
+	req.Header.Set("X-Trim-Userid", "1000") // TCP 上伪造的头
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	var p dirsPayload
+	_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	if len(p.Dirs) != 0 || p.Error == "" {
+		t.Fatalf("TCP 通道必须拒收伪造 X-Trim-Userid，实际: %+v", p)
+	}
+}
+
+func TestUnixChannelAcceptsGatewayUID(t *testing.T) {
+	da := &fakeDirAuth{dirs: []string{"/vol1/a", "/vol1/b"}}
+	s := newChannelServer(t, "", "", da)
+	h := s.ChannelHandler(ChannelUnix, "/app/CodexWebUI")
+
+	req := httptest.NewRequest(http.MethodGet, "/app/CodexWebUI/api/dirs", nil)
+	req.Header.Set("X-Trim-Userid", "1000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	var p dirsPayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Dirs) != 2 || p.UID != 1000 {
+		t.Fatalf("unix 通道应返回授权目录: %+v", p)
+	}
+}
+
+func TestRemoveDirRejectsProtectedAndAllowsNormal(t *testing.T) {
+	da := &fakeDirAuth{dirs: []string{"/vol1/normal", "/vol1/protected"}}
+	s := newChannelServer(t, "", "", da)
+	s.deps.DirsProtected = []string{"/vol1/protected"}
+	h := s.ChannelHandler(ChannelUnix, "")
+
+	// 撤销受保护目录：拒绝（400）。
+	req := httptest.NewRequest(http.MethodPost, "/api/dirs/remove", bytes.NewBufferString(`{"path":"/vol1/protected"}`))
+	req.Header.Set("X-Trim-Userid", "1000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("撤销受保护目录应 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 撤销普通目录：成功，并返回最新列表。
+	req2 := httptest.NewRequest(http.MethodPost, "/api/dirs/remove", bytes.NewBufferString(`{"path":"/vol1/normal"}`))
+	req2.Header.Set("X-Trim-Userid", "1000")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("撤销普通目录应 200，实际 %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if len(da.removed) != 1 || da.removed[0] != "/vol1/normal" {
+		t.Fatalf("Remove 调用不对: %v", da.removed)
+	}
+}
+
+func TestProtectedConflictAncestorAndRoot(t *testing.T) {
+	s := &Server{deps: Deps{DirsProtected: []string{"/vol1/@appcenter/CodexWebUI"}}}
+	if _, ok := s.protectedConflict("/"); !ok {
+		t.Fatal("撤销根目录必须被拒")
+	}
+	if _, ok := s.protectedConflict("/vol1/@appcenter"); !ok {
+		t.Fatal("撤销父目录必须被拒")
+	}
+	if _, ok := s.protectedConflict("/vol1/other"); ok {
+		t.Fatal("无关目录不应被拒")
+	}
+}
+
+func TestFSMkdirRejectsNestedOrTraversalName(t *testing.T) {
+	s := newTestServer(t)
+	for _, bad := range []string{"a/b", "..", ".", "", "a\\b"} {
+		payload, _ := json.Marshal(map[string]string{"parent": "/tmp", "name": bad})
+		req := httptest.NewRequest(http.MethodPost, "/api/fs/mkdir", bytes.NewBuffer(payload))
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("非法目录名 %q 应被拒", bad)
+		}
+	}
+}
+
+func TestBarePrefixDoesNotRedirect(t *testing.T) {
+	s := newTestServer(t)
+	h := s.ChannelHandler(ChannelUnix, "/app/CodexWebUI")
+	req := httptest.NewRequest(http.MethodGet, "/app/CodexWebUI?token=xyz", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	// 必须 200（index.html 或 API），绝不能 301 丢 query。
+	if rec.Code == http.StatusMovedPermanently || rec.Code == http.StatusFound {
+		t.Fatalf("裸前缀不能 301/302: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestCodexStatusEndpoint(t *testing.T) {
+	cm, err := codexbin.Open(filepath.Join(t.TempDir(), "versions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newChannelServer(t, "", "", nil)
+	s.deps.CodexBin = cm
+	s.deps.CodexBinary = func() string { return "codex" }
+
+	req := httptest.NewRequest(http.MethodGet, "/api/codex/status", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("codex/status 应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var st codexbin.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Installed == nil {
+		t.Fatal("installed 应是空数组而非 null")
+	}
+}

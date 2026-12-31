@@ -1,0 +1,833 @@
+package thread
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// 事件种类（推给前端的 kind）。与 codex 的 method 名保持一一对应，
+// 前端按 kind 分派；这里只做少量归一化（如 delta 归到 item 上）。
+const (
+	KindSnapshot         = "snapshot"
+	KindThreadStarted    = "thread/started"
+	KindStatusChanged    = "thread/status/changed"
+	KindNameUpdated      = "thread/name/updated"
+	KindSettingsUpdate   = "thread/settings/updated"
+	KindTurnStarted      = "turn/started"
+	KindTurnCompleted    = "turn/completed"
+	KindItemStarted      = "item/started"
+	KindItemCompleted    = "item/completed"
+	KindItemDelta        = "item/delta"
+	KindTurnDiff         = "turn/diff/updated"
+	KindTurnPlan         = "turn/plan/updated"
+	KindTokenUsage       = "thread/tokenUsage/updated"
+	KindApproval         = "approval/request"
+	KindApprovalResolved = "approval/resolved"
+	KindError            = "error"
+	KindWarning          = "warning"
+	KindQueueChanged     = "thread/queue/changed"
+	KindCompacted        = "thread/compacted"
+)
+
+// HandleNotification 处理一条 thread 相关通知（由 manager 从 appserver 分发过来）。
+//
+// 只有带 threadId 的通知会走到这里（threadId 匹配本 thread）；不匹配的返回 false，
+// 由调用方决定怎么处理。
+func (t *Thread) HandleNotification(method string, params json.RawMessage) {
+	t.mu.Lock()
+	t.lastActive = time.Now()
+	t.mu.Unlock()
+
+	switch method {
+	case "thread/started":
+		t.onThreadStarted(params)
+	case "thread/status/changed":
+		t.onStatusChanged(params)
+	case "thread/name/updated":
+		t.onNameUpdated(params)
+	case "thread/settings/updated":
+		t.onSettingsUpdated(params)
+	case "turn/started":
+		t.onTurnStarted(params)
+	case "turn/completed":
+		t.onTurnCompleted(params)
+	case "item/started":
+		t.onItemStarted(params)
+	case "item/completed":
+		t.onItemCompleted(params)
+	case "item/agentMessage/delta":
+		t.onTextDelta(params, "agentMessage")
+	case "item/reasoning/textDelta":
+		t.onTextDelta(params, "reasoning")
+	case "item/reasoning/summaryTextDelta":
+		t.onReasoningSummaryDelta(params)
+	case "item/commandExecution/outputDelta":
+		t.onCommandOutputDelta(params)
+	case "item/fileChange/outputDelta":
+		t.onFileChangeOutputDelta(params)
+	case "item/fileChange/patchUpdated":
+		t.onFileChangePatchUpdated(params)
+	case "item/plan/delta":
+		t.onPlanDelta(params)
+	case "turn/diff/updated":
+		t.onTurnDiff(params)
+	case "turn/plan/updated":
+		t.onTurnPlan(params)
+	case "thread/tokenUsage/updated":
+		t.onTokenUsage(params)
+	case "thread/queue/changed":
+		t.emitThread(KindQueueChanged, map[string]any{"threadId": t.ID})
+	case "thread/compacted":
+		t.emitThread(KindCompacted, params)
+	case "error":
+		t.onError(params)
+	case "warning":
+		t.emitThread(KindWarning, params)
+	case "serverRequest/resolved":
+		t.onServerRequestResolved(params)
+	default:
+		// 未处理的通知：原样透传给前端（前端可能自己关心）。
+		t.emitThread(method, params)
+	}
+}
+
+// HandleRequest 处理一条服务端请求（审批 / 提问）。返回 false 表示不是本 thread 的。
+func (t *Thread) HandleRequest(id json.RawMessage, method string, params json.RawMessage) bool {
+	switch method {
+	case "item/commandExecution/requestApproval",
+		"item/fileChange/requestApproval",
+		"item/permissions/requestApproval",
+		"item/tool/requestUserInput",
+		"mcpServer/elicitation/request":
+	default:
+		return false
+	}
+
+	pa := PendingApproval{
+		RequestID:    append(json.RawMessage(nil), id...),
+		Method:       method,
+		Params:       append(json.RawMessage(nil), params...),
+		ReceivedAtMs: time.Now().UnixMilli(),
+	}
+	// 从 params 里提取定位字段（不同方法字段名不同）。
+	var head struct {
+		ThreadID   string `json:"threadId"`
+		TurnID     string `json:"turnId"`
+		ItemID     string `json:"itemId"`
+		ApprovalID string `json:"approvalId"`
+	}
+	_ = json.Unmarshal(params, &head)
+	pa.ThreadID = head.ThreadID
+	pa.TurnID = head.TurnID
+	pa.ItemID = head.ItemID
+	pa.ApprovalID = head.ApprovalID
+	if pa.ThreadID != "" && pa.ThreadID != t.ID {
+		return false
+	}
+
+	t.mu.Lock()
+	t.pending[string(id)] = &pa
+	// 审批挂起时 thread 的 activeFlags 会带 waitingOnApproval；这里乐观地标一下，
+	// 真正的状态仍以 thread/status/changed 为准。
+	t.mu.Unlock()
+
+	t.emitThread(KindApproval, pa)
+	return true
+}
+
+// Pending 返回当前挂起的审批列表。
+func (t *Thread) Pending() []PendingApproval {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]PendingApproval, 0, len(t.pending))
+	for _, p := range t.pending {
+		out = append(out, *p)
+	}
+	return out
+}
+
+// Resolve 由前端回包：把决定转成 codex 要的响应格式并 Reply。
+//
+// method 是挂起请求的 method（决定响应体的形状）：
+//   - item/commandExecution/requestApproval → {decision}
+//   - item/fileChange/requestApproval        → {decision}
+//   - item/permissions/requestApproval       → {permissions, scope}
+//   - item/tool/requestUserInput             → {answers}
+func (t *Thread) Resolve(requestID string, body json.RawMessage) error {
+	t.mu.Lock()
+	pa, ok := t.pending[requestID]
+	if ok {
+		delete(t.pending, requestID)
+	}
+	t.mu.Unlock()
+	if !ok {
+		return ErrNoPending
+	}
+
+	var result any
+	if err := json.Unmarshal(body, &result); err != nil {
+		return err
+	}
+	if err := t.sender.Reply(pa.RequestID, result); err != nil {
+		return err
+	}
+	t.emitThread(KindApprovalResolved, map[string]any{"requestId": pa.RequestID})
+	return nil
+}
+
+// ResolveError 回一个错误响应（例如前端明确拒绝、或超时）。
+func (t *Thread) ResolveError(requestID string, code int, message string) error {
+	t.mu.Lock()
+	pa, ok := t.pending[requestID]
+	if ok {
+		delete(t.pending, requestID)
+	}
+	t.mu.Unlock()
+	if !ok {
+		return ErrNoPending
+	}
+	if err := t.sender.ReplyError(pa.RequestID, code, message); err != nil {
+		return err
+	}
+	t.emitThread(KindApprovalResolved, map[string]any{"requestId": pa.RequestID})
+	return nil
+}
+
+// ---- 各通知的具体处理 ----
+
+func (t *Thread) onThreadStarted(params json.RawMessage) {
+	var p struct {
+		Thread json.RawMessage `json:"thread"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.applyThreadJSONLocked(p.Thread)
+	t.mu.Unlock()
+	t.emitThread(KindThreadStarted, params)
+}
+
+func (t *Thread) onStatusChanged(params json.RawMessage) {
+	var p struct {
+		Status struct {
+			Type        string   `json:"type"`
+			ActiveFlags []string `json:"activeFlags"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.status = p.Status.Type
+	t.activeFlags = p.Status.ActiveFlags
+	t.mu.Unlock()
+	t.emitThread(KindStatusChanged, map[string]any{
+		"threadId": t.ID, "status": p.Status.Type, "activeFlags": p.Status.ActiveFlags,
+	})
+}
+
+func (t *Thread) onNameUpdated(params json.RawMessage) {
+	var p struct {
+		ThreadName *string `json:"threadName"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	if p.ThreadName != nil {
+		t.meta.Name = *p.ThreadName
+	}
+	t.mu.Unlock()
+	t.emitThread(KindNameUpdated, params)
+}
+
+func (t *Thread) onSettingsUpdated(params json.RawMessage) {
+	var p struct {
+		ThreadSettings json.RawMessage `json:"threadSettings"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	// 只把前端关心的几个字段更新进 meta。
+	var s struct {
+		ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
+		ApprovalsReviewer string          `json:"approvalsReviewer"`
+		SandboxPolicy     struct {
+			Type string `json:"type"`
+		} `json:"sandboxPolicy"`
+		CollaborationMode *struct {
+			Mode string `json:"mode"`
+		} `json:"collaborationMode"`
+		Model string `json:"model"`
+		Cwd   string `json:"cwd"`
+	}
+	if err := json.Unmarshal(p.ThreadSettings, &s); err == nil {
+		t.mu.Lock()
+		if s.Model != "" {
+			t.meta.Model = s.Model
+		}
+		if s.Cwd != "" {
+			t.meta.Cwd = s.Cwd
+		}
+		if s.SandboxPolicy.Type != "" {
+			t.meta.Sandbox = sandboxTypeToMode(s.SandboxPolicy.Type)
+		}
+		if s.ApprovalsReviewer != "" {
+			t.meta.ApprovalsReviewer = s.ApprovalsReviewer
+		}
+		if s.CollaborationMode != nil {
+			t.meta.CollaborationMode = s.CollaborationMode.Mode
+		}
+		if len(s.ApprovalPolicy) > 0 {
+			t.meta.ApprovalPolicy = approvalPolicyString(s.ApprovalPolicy)
+		}
+		t.mu.Unlock()
+	}
+	t.emitThread(KindSettingsUpdate, p.ThreadSettings)
+}
+
+func (t *Thread) onTurnStarted(params json.RawMessage) {
+	var p struct {
+		Turn json.RawMessage `json:"turn"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.upsertTurnLocked(p.Turn)
+	t.mu.Unlock()
+	t.emitThread(KindTurnStarted, params)
+}
+
+func (t *Thread) onTurnCompleted(params json.RawMessage) {
+	var p struct {
+		Turn json.RawMessage `json:"turn"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.upsertTurnLocked(p.Turn)
+	// 轮次结束：把流式缓冲清掉（权威内容已经在 turn.items 里）。
+	t.clearStreamsLocked()
+	t.mu.Unlock()
+	t.emitThread(KindTurnCompleted, params)
+}
+
+func (t *Thread) onItemStarted(params json.RawMessage) {
+	var p struct {
+		Item        json.RawMessage `json:"item"`
+		TurnID      string          `json:"turnId"`
+		StartedAtMs int64           `json:"startedAtMs"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	it, err := ParseItem(p.Item)
+	if err != nil {
+		return
+	}
+	it.StartedAtMs = p.StartedAtMs
+
+	t.mu.Lock()
+	t.addItemLocked(p.TurnID, it)
+	t.mu.Unlock()
+	t.emitThread(KindItemStarted, params)
+}
+
+func (t *Thread) onItemCompleted(params json.RawMessage) {
+	var p struct {
+		Item          json.RawMessage `json:"item"`
+		TurnID        string          `json:"turnId"`
+		CompletedAtMs int64           `json:"completedAtMs"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	it, err := ParseItem(p.Item)
+	if err != nil {
+		return
+	}
+	it.CompletedAtMs = p.CompletedAtMs
+
+	t.mu.Lock()
+	t.replaceItemLocked(p.TurnID, it)
+	// 该 item 的流式缓冲不再需要。
+	delete(t.streamText, it.ID)
+	delete(t.streamReasoning, it.ID)
+	delete(t.streamCommand, it.ID)
+	delete(t.streamPlan, it.ID)
+	t.mu.Unlock()
+	t.emitThread(KindItemCompleted, params)
+}
+
+func (t *Thread) onTextDelta(params json.RawMessage, kind string) {
+	var p struct {
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	if kind == "reasoning" {
+		t.streamReasoning[p.ItemID] += p.Delta
+	} else {
+		t.streamText[p.ItemID] += p.Delta
+	}
+	t.mu.Unlock()
+	t.emitThread(KindItemDelta, map[string]any{
+		"itemId": p.ItemID, "kind": kind, "delta": p.Delta,
+	})
+}
+
+func (t *Thread) onReasoningSummaryDelta(params json.RawMessage) {
+	var p struct {
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.streamReasoning[p.ItemID] += p.Delta
+	t.mu.Unlock()
+	t.emitThread(KindItemDelta, map[string]any{
+		"itemId": p.ItemID, "kind": "reasoningSummary", "delta": p.Delta,
+	})
+}
+
+func (t *Thread) onCommandOutputDelta(params json.RawMessage) {
+	var p struct {
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.streamCommand[p.ItemID] += p.Delta
+	t.mu.Unlock()
+	t.emitThread(KindItemDelta, map[string]any{
+		"itemId": p.ItemID, "kind": "commandOutput", "delta": p.Delta,
+	})
+}
+
+func (t *Thread) onFileChangeOutputDelta(params json.RawMessage) {
+	var p struct {
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.emitThread(KindItemDelta, map[string]any{
+		"itemId": p.ItemID, "kind": "fileChangeOutput", "delta": p.Delta,
+	})
+}
+
+func (t *Thread) onFileChangePatchUpdated(params json.RawMessage) {
+	var p struct {
+		ItemID  string          `json:"itemId"`
+		Changes json.RawMessage `json:"changes"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	// 把最新 changes 写回 item 本体（fileChange 的 changes 字段）。
+	t.mu.Lock()
+	t.patchItemLocked(p.ItemID, func(raw map[string]any) {
+		var changes any
+		if json.Unmarshal(p.Changes, &changes) == nil {
+			raw["changes"] = changes
+		}
+	})
+	t.mu.Unlock()
+	t.emitThread("item/fileChange/patchUpdated", params)
+}
+
+func (t *Thread) onPlanDelta(params json.RawMessage) {
+	var p struct {
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.streamPlan[p.ItemID] += p.Delta
+	t.mu.Unlock()
+	t.emitThread(KindItemDelta, map[string]any{
+		"itemId": p.ItemID, "kind": "plan", "delta": p.Delta,
+	})
+}
+
+func (t *Thread) onTurnDiff(params json.RawMessage) {
+	var p struct {
+		Diff string `json:"diff"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.diff = p.Diff
+	t.mu.Unlock()
+	t.emitThread(KindTurnDiff, p)
+}
+
+func (t *Thread) onTurnPlan(params json.RawMessage) {
+	t.mu.Lock()
+	t.plan = append(json.RawMessage(nil), params...)
+	t.mu.Unlock()
+	t.emitThread(KindTurnPlan, params)
+}
+
+func (t *Thread) onTokenUsage(params json.RawMessage) {
+	t.mu.Lock()
+	t.tokenUsage = append(json.RawMessage(nil), params...)
+	t.mu.Unlock()
+	t.emitThread(KindTokenUsage, params)
+}
+
+func (t *Thread) onError(params json.RawMessage) {
+	t.emitThread(KindError, params)
+}
+
+func (t *Thread) onServerRequestResolved(params json.RawMessage) {
+	// 服务端自己把请求解掉了（例如超时/中断）：清掉挂起并通知前端。
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	key := string(p.RequestID)
+	t.mu.Lock()
+	delete(t.pending, key)
+	t.mu.Unlock()
+	t.emitThread(KindApprovalResolved, map[string]any{"requestId": p.RequestID})
+}
+
+// ---- 内部工具 ----
+
+func (t *Thread) emitThread(kind string, data any) {
+	if t.emit != nil {
+		t.emit.Emit(t.ID, kind, data)
+	}
+}
+
+// applyThreadJSONLocked 把一条 Thread JSON 的字段更新进 meta（调用方持锁）。
+func (t *Thread) applyThreadJSONLocked(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var th struct {
+		ID             string  `json:"id"`
+		Name           *string `json:"name"`
+		Preview        string  `json:"preview"`
+		Cwd            string  `json:"cwd"`
+		Model          *string `json:"model"`
+		ModelProvider  string  `json:"modelProvider"`
+		ParentThreadID *string `json:"parentThreadId"`
+		Ephemeral      bool    `json:"ephemeral"`
+		CreatedAt      int64   `json:"createdAt"`
+		UpdatedAt      int64   `json:"updatedAt"`
+		Status         struct {
+			Type string `json:"type"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &th); err != nil {
+		return
+	}
+	if th.ID != "" {
+		t.meta.ID = th.ID
+	}
+	if th.Name != nil {
+		t.meta.Name = *th.Name
+	}
+	if th.Preview != "" {
+		t.meta.Preview = th.Preview
+	}
+	if th.Cwd != "" {
+		t.meta.Cwd = th.Cwd
+	}
+	if th.Model != nil {
+		t.meta.Model = *th.Model
+	}
+	if th.ModelProvider != "" {
+		t.meta.ModelProvider = th.ModelProvider
+	}
+	if th.ParentThreadID != nil {
+		t.meta.ParentThreadID = *th.ParentThreadID
+	}
+	t.meta.Ephemeral = th.Ephemeral
+	if th.CreatedAt > 0 {
+		t.meta.CreatedAt = th.CreatedAt
+	}
+	if th.UpdatedAt > 0 {
+		t.meta.UpdatedAt = th.UpdatedAt
+	}
+	if th.Status.Type != "" {
+		t.status = th.Status.Type
+	}
+}
+
+// upsertTurnLocked 把一条 Turn JSON 合并进 turns（调用方持锁）。
+func (t *Thread) upsertTurnLocked(raw json.RawMessage) {
+	var tv struct {
+		ID          string            `json:"id"`
+		ClientTurn  *string           `json:"clientTurnId"`
+		Status      string            `json:"status"`
+		StartedAt   *int64            `json:"startedAt"`
+		CompletedAt *int64            `json:"completedAt"`
+		DurationMs  *int64            `json:"durationMs"`
+		Error       json.RawMessage   `json:"error"`
+		Items       []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &tv); err != nil || tv.ID == "" {
+		return
+	}
+	turn := t.findOrCreateTurnLocked(tv.ID)
+	turn.Status = tv.Status
+	if tv.ClientTurn != nil {
+		turn.ClientTurn = *tv.ClientTurn
+	}
+	if tv.StartedAt != nil {
+		turn.StartedAt = *tv.StartedAt
+	}
+	if tv.CompletedAt != nil {
+		turn.CompletedAt = *tv.CompletedAt
+	}
+	if tv.DurationMs != nil {
+		turn.DurationMs = *tv.DurationMs
+	}
+	if len(tv.Error) > 0 && string(tv.Error) != "null" {
+		turn.Error = string(tv.Error)
+	}
+	// 响应里带的 items 是权威的：按 id 覆盖或追加。
+	for _, rawItem := range tv.Items {
+		if it, err := ParseItem(rawItem); err == nil && it.ID != "" {
+			t.replaceItemInTurnLocked(turn, it)
+		}
+	}
+}
+
+func (t *Thread) findOrCreateTurnLocked(turnID string) *Turn {
+	for _, tv := range t.turns {
+		if tv.ID == turnID {
+			return tv
+		}
+	}
+	tv := &Turn{ID: turnID}
+	t.turns = append(t.turns, tv)
+	return tv
+}
+
+// addItemLocked 把 item 放进指定 turn（不存在就建）。
+func (t *Thread) addItemLocked(turnID string, it Item) {
+	turn := t.findOrCreateTurnLocked(turnID)
+	// 已存在同 id 的 item：就地更新。
+	for i := range turn.Items {
+		if turn.Items[i].ID == it.ID {
+			turn.Items[i] = it
+			t.itemIndex[it.ID] = indexOfTurn(t.turns, turn)
+			return
+		}
+	}
+	turn.Items = append(turn.Items, it)
+	t.itemIndex[it.ID] = indexOfTurn(t.turns, turn)
+}
+
+// replaceItemLocked 用完成态 item 覆盖（或追加）。
+func (t *Thread) replaceItemLocked(turnID string, it Item) {
+	turn := t.findOrCreateTurnLocked(turnID)
+	t.replaceItemInTurnLocked(turn, it)
+}
+
+func (t *Thread) replaceItemInTurnLocked(turn *Turn, it Item) {
+	for i := range turn.Items {
+		if turn.Items[i].ID == it.ID {
+			// 保留 startedAt（完成态 JSON 里通常不带它）。
+			if it.StartedAtMs == 0 {
+				it.StartedAtMs = turn.Items[i].StartedAtMs
+			}
+			turn.Items[i] = it
+			t.itemIndex[it.ID] = indexOfTurn(t.turns, turn)
+			return
+		}
+	}
+	turn.Items = append(turn.Items, it)
+	t.itemIndex[it.ID] = indexOfTurn(t.turns, turn)
+}
+
+func indexOfTurn(turns []*Turn, target *Turn) int {
+	for i, tv := range turns {
+		if tv == target {
+			return i
+		}
+	}
+	return -1
+}
+
+// patchItemLocked 就地改某 item 的原始 JSON（用于 patchUpdated 这类增量字段）。
+func (t *Thread) patchItemLocked(itemID string, fn func(map[string]any)) {
+	idx, ok := t.itemIndex[itemID]
+	if !ok || idx < 0 || idx >= len(t.turns) {
+		return
+	}
+	turn := t.turns[idx]
+	for i := range turn.Items {
+		if turn.Items[i].ID != itemID {
+			continue
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(turn.Items[i].Raw, &raw); err != nil {
+			return
+		}
+		fn(raw)
+		if b, err := json.Marshal(raw); err == nil {
+			turn.Items[i].Raw = b
+		}
+		return
+	}
+}
+
+func (t *Thread) clearStreamsLocked() {
+	t.streamText = make(map[string]string)
+	t.streamReasoning = make(map[string]string)
+	t.streamCommand = make(map[string]string)
+	t.streamPlan = make(map[string]string)
+}
+
+// sandboxTypeToMode 把 SandboxPolicy 的 type 转成 SandboxMode 的三个词。
+func sandboxTypeToMode(t string) string {
+	switch strings.ToLower(t) {
+	case "workspacewrite":
+		return "workspace-write"
+	case "dangerfullaccess":
+		return "danger-full-access"
+	case "readonly", "externalsandbox":
+		return "read-only"
+	}
+	return t
+}
+
+// approvalPolicyString 把 AskForApproval 的 JSON 值转成展示用字符串。
+func approvalPolicyString(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj struct {
+		Granular json.RawMessage `json:"granular"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && len(obj.Granular) > 0 {
+		return "granular"
+	}
+	return ""
+}
+
+// ApplyStartResponse 把 thread/start / thread/resume 响应顶层的字段写进 meta。
+//
+// 这些字段（sandbox / approvalPolicy / approvalsReviewer / model / cwd / serviceTier）
+// 不在 Thread 对象里，而在响应顶层——thread/started 通知只带 thread 对象，
+// 所以必须由 manager 在拿到响应后显式喂进来。
+func (t *Thread) ApplyStartResponse(raw json.RawMessage, fromResume bool) {
+	if len(raw) == 0 {
+		return
+	}
+	var r struct {
+		Thread            json.RawMessage `json:"thread"`
+		Cwd               string          `json:"cwd"`
+		Model             string          `json:"model"`
+		ModelProvider     string          `json:"modelProvider"`
+		ApprovalsReviewer string          `json:"approvalsReviewer"`
+		ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
+		Sandbox           json.RawMessage `json:"sandbox"`
+		CollaborationMode *struct {
+			Mode string `json:"mode"`
+		} `json:"collaborationMode"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(r.Thread) > 0 {
+		t.applyThreadJSONLocked(r.Thread)
+	}
+	if r.Cwd != "" {
+		t.meta.Cwd = r.Cwd
+	}
+	if r.Model != "" {
+		t.meta.Model = r.Model
+	}
+	if r.ModelProvider != "" {
+		t.meta.ModelProvider = r.ModelProvider
+	}
+	if r.ApprovalsReviewer != "" {
+		t.meta.ApprovalsReviewer = r.ApprovalsReviewer
+	}
+	if len(r.ApprovalPolicy) > 0 {
+		if v := approvalPolicyString(r.ApprovalPolicy); v != "" {
+			t.meta.ApprovalPolicy = v
+		}
+	}
+	// 已知坑：thread/resume 响应里的顶层 sandbox 即使对 workspace-write thread 也常返回
+	// {"type":"readOnly"}（0.180.0 实测）。resume 时若调用方指定了 Sandbox，用调用方的；
+	// 没指定则保留现有 meta.Sandbox，不拿 resume 响应的这个值覆盖。
+	if !fromResume && len(r.Sandbox) > 0 {
+		// sandbox 是 SandboxPolicy 联合体（{type:"workspaceWrite",...}）或 SandboxMode 字符串。
+		var s string
+		if json.Unmarshal(r.Sandbox, &s) == nil && s != "" {
+			t.meta.Sandbox = s
+		} else {
+			var obj struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(r.Sandbox, &obj) == nil && obj.Type != "" {
+				t.meta.Sandbox = sandboxTypeToMode(obj.Type)
+			}
+		}
+	}
+	if r.CollaborationMode != nil {
+		t.meta.CollaborationMode = r.CollaborationMode.Mode
+	}
+}
+
+// SetMetaStatus 设置 thread 状态（用于 thread/start 响应里没有 status 时的初始值）。
+func (t *Thread) SetMetaStatus(status string) {
+	t.mu.Lock()
+	if status != "" {
+		t.status = status
+	}
+	t.mu.Unlock()
+}
+
+// SeedTurns 用历史查询（thread/turns/list）的结果初始化 turns。
+//
+// 为什么需要它：thread/resume 推荐带 excludeTurns: true（避免全量回填被标 deprecated），
+// 此时 Snapshot().Turns 是空的；打开旧会话时必须先拉历史填进来，否则用户看到一片空白。
+// 只在没有实时 turn 内容时调用（打开会话的初始阶段）。
+func (t *Thread) SeedTurns(raws []json.RawMessage) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.turns = nil
+	t.itemIndex = make(map[string]int)
+	for _, raw := range raws {
+		// 按 items 顺序填 itemIndex。
+		t.upsertTurnLocked(raw)
+	}
+}
+
+// SetMetaSandbox 显式设置 meta 中的沙箱模式（用于 resume 覆盖 codex 的默认 readOnly 返回值）。
+func (t *Thread) SetMetaSandbox(mode string) {
+	if mode == "" {
+		return
+	}
+	t.mu.Lock()
+	t.meta.Sandbox = mode
+	t.mu.Unlock()
+}

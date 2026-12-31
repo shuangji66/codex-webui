@@ -1,0 +1,222 @@
+// Package conversation 维护 webui 自己的 conversation id ↔ codex thread id 映射表。
+//
+// 为什么要这层：codex 的 thread id 由 codex 生成（UUIDv7），`thread/start` 不接受客户端指定 id
+// （design.md §3.5）。而且 `thread/start` 一旦调用就会立刻出现在 `thread/list` 里——
+// 如果用户只是打开「新建对话」页填了模型/权限又关掉，就留下一个空 thread。
+// 所以：
+//   - 新建对话时先生成**本地 conversation id**（UUID），threadId 为空（草稿态）；
+//   - 第一次发消息时才调 thread/start 拿到 threadId，回填进映射表并落盘；
+//   - 之后所有操作都用 threadId 跟 app-server 打交道，前端拿到的会话 id 始终是本地 id。
+package conversation
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+)
+
+// Record 是一条会话记录。
+type Record struct {
+	// ID 是 webui 的本地会话 id（前端用）。
+	ID string `json:"id"`
+	// ThreadID 是 codex thread id；草稿态为空。
+	ThreadID string `json:"threadId,omitempty"`
+
+	Title string `json:"title,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+
+	// 会话级偏好（发消息时透传给 thread/start 或 turn/start）。
+	Model             string `json:"model,omitempty"`
+	ModelProvider     string `json:"modelProvider,omitempty"`
+	Effort            string `json:"effort,omitempty"`
+	Sandbox           string `json:"sandbox,omitempty"`
+	ApprovalPolicy    string `json:"approvalPolicy,omitempty"`
+	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
+	CollaborationMode string `json:"collaborationMode,omitempty"`
+	Ephemeral         bool   `json:"ephemeral,omitempty"`
+
+	Pinned   bool `json:"pinned,omitempty"`
+	Archived bool `json:"archived,omitempty"`
+
+	CreatedAt int64 `json:"createdAt"`
+	UpdatedAt int64 `json:"updatedAt"`
+}
+
+// IsDraft 报告这条会话是否还没在 codex 侧创建 thread。
+func (r Record) IsDraft() bool { return r.ThreadID == "" }
+
+// Store 是 conversations.json 的存储。
+type Store struct {
+	path string
+	mu   sync.Mutex
+	recs map[string]*Record
+}
+
+// Open 打开（或创建）会话存储。
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, recs: make(map[string]*Record)}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return nil, err
+	}
+	var recs []*Record
+	if err := json.Unmarshal(b, &recs); err != nil {
+		return nil, err
+	}
+	for _, r := range recs {
+		if r != nil && r.ID != "" {
+			s.recs[r.ID] = r
+		}
+	}
+	return s, nil
+}
+
+// NewID 生成一个新的本地会话 id（32 位十六进制，等价 16 字节随机）。
+func NewID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// CreateDraft 新建一个草稿会话（不碰 codex）。
+func (s *Store) CreateDraft(title string, cfg Record) Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().Unix()
+	r := cfg // 拷贝
+	r.ID = NewID()
+	r.Title = title
+	r.ThreadID = ""
+	r.CreatedAt = now
+	r.UpdatedAt = now
+	s.recs[r.ID] = &r
+	_ = s.saveLocked()
+	return r
+}
+
+// Get 按本地 id 取记录。
+func (s *Store) Get(id string) (Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.recs[id]
+	if !ok {
+		return Record{}, false
+	}
+	return *r, true
+}
+
+// ByThreadID 按 codex thread id 反查本地记录。
+func (s *Store) ByThreadID(threadID string) (Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.recs {
+		if r.ThreadID != "" && r.ThreadID == threadID {
+			return *r, true
+		}
+	}
+	return Record{}, false
+}
+
+// EnsureForThread 给一个已存在的 thread（例如外部 `codex` CLI 建的）补一条本地记录。
+func (s *Store) EnsureForThread(threadID string, title string) Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.recs {
+		if r.ThreadID == threadID {
+			return *r
+		}
+	}
+	now := time.Now().Unix()
+	r := &Record{
+		ID:        NewID(),
+		ThreadID:  threadID,
+		Title:     title,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.recs[r.ID] = r
+	_ = s.saveLocked()
+	return *r
+}
+
+// BindThread 把草稿绑定到 codex thread id。
+func (s *Store) BindThread(id, threadID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.recs[id]
+	if !ok {
+		return errors.New("conversation: 会话不存在")
+	}
+	r.ThreadID = threadID
+	r.UpdatedAt = time.Now().Unix()
+	return s.saveLocked()
+}
+
+// Update 修改记录的字段（fn 里改）。
+func (s *Store) Update(id string, fn func(*Record)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.recs[id]
+	if !ok {
+		return errors.New("conversation: 会话不存在")
+	}
+	fn(r)
+	r.UpdatedAt = time.Now().Unix()
+	return s.saveLocked()
+}
+
+// Delete 删除本地记录。
+func (s *Store) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.recs, id)
+	return s.saveLocked()
+}
+
+// List 返回全部记录（按置顶、更新时间倒序）。
+func (s *Store) List() []Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Record, 0, len(s.recs))
+	for _, r := range s.recs {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Pinned != out[j].Pinned {
+			return out[i].Pinned
+		}
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	return out
+}
+
+func (s *Store) saveLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	out := make([]Record, 0, len(s.recs))
+	for _, r := range s.recs {
+		out = append(out, *r)
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
