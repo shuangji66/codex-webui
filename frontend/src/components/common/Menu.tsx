@@ -149,9 +149,11 @@ export interface MenuItem {
 
 /** 菜单的估算高度（决定展开方向与 maxHeight）。 */
 export function menuHeight(items: Pick<MenuItem, "group" | "meta">[]): number {
-  const ITEM_H = 30;
+  // 与渲染出来的实际行高对齐：条目 py-1.5 + 11.5px 文本 = 32px，分组标题 26px。
+  // 估小了会把本来放得下的菜单压出一条滚动条（实测 8 项带 3 个分组：317 → 342）。
+  const ITEM_H = 32;
   const ITEM_META_H = 44;
-  const GROUP_H = 23;
+  const GROUP_H = 26;
   const rows = items.reduce(
     (h, item, i) => h + (item.meta ? ITEM_META_H : ITEM_H) + (item.group && item.group !== items[i - 1]?.group ? GROUP_H : 0),
     0,

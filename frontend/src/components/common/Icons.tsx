@@ -227,3 +227,52 @@ export const IconFolderPlus = (p: IconProps) =>
       <path d="M12 10v6M9 13h6" />
     </>
   ));
+export const IconChevronUp = (p: IconProps) => base(p, <path d="M6 14.5l6-6 6 6" />);
+/** 置顶：图钉（对齐 ccweb 的 IconPin）。 */
+export const IconPin = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M9 4h6l-1 6 3 3v1H7v-1l3-3-1-6z" />
+      <path d="M12 14v6" />
+    </>
+  ));
+/** 归档：带盖的收纳盒（对齐 ccweb 的 IconArchive）。 */
+export const IconArchive = (p: IconProps) =>
+  base(p, (
+    <>
+      <rect x="3" y="4" width="18" height="4" rx="1.5" />
+      <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" />
+    </>
+  ));
+/** 全部对话（含已归档）：带回转箭头的表盘（对齐 ccweb 的 IconHistory）。 */
+export const IconHistory = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5" />
+      <path d="M3.5 4v4.5H8" />
+      <path d="M12 8v4.5l3 2" />
+    </>
+  ));
+export const IconClock = (p: IconProps) =>
+  base(p, (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </>
+  ));
+export const IconGitBranch = (p: IconProps) =>
+  base(p, (
+    <>
+      <circle cx="6" cy="5" r="2.2" />
+      <circle cx="6" cy="19" r="2.2" />
+      <circle cx="18" cy="7" r="2.2" />
+      <path d="M6 7.2v9.6M18 9.2c0 3.2-3 4.3-6 4.8" />
+    </>
+  ));
+export const IconPencil = (p: IconProps) =>
+  base(p, (
+    <>
+      <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" />
+      <path d="m13.5 6.5 3 3" />
+    </>
+  ));

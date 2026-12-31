@@ -39,6 +39,9 @@ export interface AppState {
   // 会话
   conversations: Conversation[];
   activeConversationId: string | null;
+  // 「完成未看」标记（对齐 ccweb 的 doneIds）：一轮在**不是当前打开**的对话里跑完时置位，
+  // 打开那条对话即清除。侧栏据此画绿点；正在看的对话结果就在眼前，不挂绿点。
+  doneIds: Record<string, boolean>;
   // 每个 threadId 一份实时状态（切会话不丢，重连可复用）
   byThread: Record<string, ThreadState>;
   // 工作区白名单（侧栏分组 + 新对话页的工作区选择器）
@@ -83,6 +86,12 @@ export interface AppState {
   openConversation: (id: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
+  /** 置顶 / 取消置顶（纯列表偏好）。 */
+  pinConversation: (id: string, pinned: boolean) => Promise<void>;
+  /** 归档 / 取消归档（只影响侧栏筛选，不动 thread）。 */
+  archiveConversation: (id: string, archived: boolean) => Promise<void>;
+  /** 重排工作区白名单（侧栏拖拽 / 菜单上移下移）。 */
+  reorderWorkspaces: (paths: string[]) => Promise<void>;
   /** 发送一条消息（可带结构化输入项：图片 / 技能）。 */
   sendMessage: (text: string, input?: TurnInputItem[]) => Promise<void>;
   interrupt: () => Promise<void>;
@@ -158,6 +167,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   needsLogin: false,
   conversations: [],
   activeConversationId: null,
+  doneIds: {},
   byThread: {},
   workspaces: [],
   currentWorkspace: "",
@@ -297,7 +307,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openConversation: async (id: string) => {
-    set({ activeConversationId: id, newChatDraft: false, view: "chat" });
+    set((s) => {
+      if (!s.doneIds[id]) {
+        return { activeConversationId: id, newChatDraft: false, view: "chat" };
+      }
+      const { [id]: _gone, ...rest } = s.doneIds;
+      void _gone;
+      return { activeConversationId: id, newChatDraft: false, view: "chat", doneIds: rest };
+    });
     writeActiveKey(id);
 
     // 对话属于另一个工作区：先把「当前工作区」切过去（对齐 ccweb 的 openConversation）。
@@ -338,10 +355,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteConversation: async (id: string) => {
     try {
       await api(`/api/conversation/${encodeURIComponent(id)}`, { method: "DELETE" });
-      set((s) => ({
-        conversations: s.conversations.filter((c) => c.id !== id),
-        activeConversationId: s.activeConversationId === id ? null : s.activeConversationId,
-      }));
+      set((s) => {
+        const { [id]: _gone, ...doneIds } = s.doneIds;
+        void _gone;
+        return {
+          conversations: s.conversations.filter((c) => c.id !== id),
+          activeConversationId: s.activeConversationId === id ? null : s.activeConversationId,
+          doneIds,
+        };
+      });
       if (get().activeConversationId === null) {
         get().openNewChatDraft();
       }
@@ -359,6 +381,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         conversations: s.conversations.map((c) => (c.id === id ? { ...c, ...res.data } : c)),
       }));
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+    }
+  },
+
+  pinConversation: async (id, pinned) => {
+    try {
+      const res = await apiPost<{ data: Conversation }>(
+        `/api/conversation/${encodeURIComponent(id)}/pin`,
+        { pinned },
+      );
+      // 后端 Record 的 pinned/archived 带 `omitempty`：取消时字段被省略，
+      // 光靠 `{...c, ...res.data}` 会把旧的 true 留下来——显式写回请求里的值。
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === id ? { ...c, ...res.data, pinned } : c,
+        ),
+      }));
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+    }
+  },
+
+  archiveConversation: async (id, archived) => {
+    try {
+      const res = await apiPost<{ data: Conversation }>(
+        `/api/conversation/${encodeURIComponent(id)}/archive`,
+        { archived },
+      );
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === id ? { ...c, ...res.data, archived } : c,
+        ),
+      }));
+      // 归档的是当前打开的对话：回「新对话」页（不替用户猜下一条该打开哪条）。
+      if (archived && get().activeConversationId === id) get().openNewChatDraft();
     } catch (e) {
       set({ errorBanner: (e as Error).message });
     }
@@ -550,6 +608,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  reorderWorkspaces: async (paths) => {
+    try {
+      const res = await apiPost<{ data?: WorkspaceEntry[]; current?: string }>("/api/workspaces/order", { paths });
+      // 用后端回的新列表：它按 paths 排过，还兜住了客户端不知道的条目。
+      if (res.data) set({ workspaces: res.data });
+      else await get().loadWorkspaces();
+    } catch (e) {
+      set({ errorBanner: (e as Error).message });
+      await get().loadWorkspaces();
+    }
+  },
+
   setView: (v) => set({ view: v }),
   setRightTab: (t) => set({ rightTab: t, rightOpen: true }),
   toggleRight: (open) => set((s) => ({ rightOpen: open ?? !s.rightOpen })),
@@ -624,7 +694,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         const tid = msg.threadId;
         const kind = msg.kind;
         const data = msg.data;
-        set((s) => ({ byThread: applyPatchToThread(s.byThread, tid, kind, data) }));
+        set((s) => {
+          const next: Partial<AppState> = { byThread: applyPatchToThread(s.byThread, tid, kind, data) };
+          // 「完成未看」绿点：一轮在**不是当前打开**的对话里跑完时置位；新一轮开始即清。
+          // 正在看的对话结果就在眼前，挂绿点只会让人以为漏了什么。
+          if (kind === "turn/completed" || kind === "turn/started") {
+            const conv = s.conversations.find((c) => c.threadId === tid);
+            if (conv) {
+              const finished = kind === "turn/completed" && conv.id !== s.activeConversationId;
+              if (finished && !s.doneIds[conv.id]) {
+                next.doneIds = { ...s.doneIds, [conv.id]: true };
+              } else if (!finished && s.doneIds[conv.id]) {
+                const { [conv.id]: _gone, ...rest } = s.doneIds;
+                void _gone;
+                next.doneIds = rest;
+              }
+            }
+          }
+          return next;
+        });
       }
       // 标题变更时顺手更新侧栏列表。
       if (msg.kind === "thread/name/updated") {

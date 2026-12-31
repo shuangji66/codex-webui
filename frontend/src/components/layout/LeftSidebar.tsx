@@ -1,43 +1,74 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type DragEvent as ReactDragEvent } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import type { Conversation, WorkspaceEntry } from "../../transport/types";
 import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import type { SettingsTabKey } from "../settings/SettingsDrawer";
 import { baseName } from "../../lib/fsBrowse";
-import { SESSION_GROUP_LIMIT, sortConversations, workspaceIndexOf } from "../../lib/workspaces";
+import { SESSION_GROUP_LIMIT, cleanPath, workspaceFor } from "../../lib/workspaces";
+import {
+  FLAT_KEY,
+  OTHER_KEY,
+  canDrop,
+  dropHalf,
+  flattenWorkspaceTree,
+  loadOrder,
+  loadView,
+  matchArchive,
+  movePath,
+  moveStep,
+  moveTo,
+  saveOrder,
+  saveView,
+  sessionMark,
+  sortGroup,
+  type DropHalf,
+  type SidebarView,
+} from "../../lib/sidebarView";
 import {
   syncCurrentWorkspace,
   toggleWorkspaceExpanded,
   useExpandedWorkspaces,
 } from "../../lib/workspaceExpand";
+import { Menu, type MenuItem } from "../common/Menu";
 import {
   BrandMark,
+  IconArchive,
   IconChevronDown,
   IconChevronRight,
+  IconChevronUp,
+  IconClock,
   IconClose,
   IconCpu,
   IconDots,
   IconFolder,
   IconFolderPlus,
+  IconGitBranch,
+  IconHistory,
   IconHook,
   IconPanel,
+  IconPencil,
+  IconPin,
   IconPlug,
   IconPlus,
   IconSearch,
   IconSettings,
+  IconSliders,
   IconSparkles,
+  IconTrash,
 } from "../common/Icons";
 
 // LeftSidebar 对齐 ccweb / dsh 的侧栏逻辑：
 //   - 顶栏 56px（h-14）：品牌 Mark + 名称 + 收起按钮（不画分隔线）；
 //   - 「新对话」全宽按钮：进入**草稿态**新对话页，不预建后端会话；
 //   - 功能区在上，「工作区」区块在下：分组来自工作区白名单（/api/workspaces），
-//     会话按 cwd 归属（最长前缀），组内按置顶 + 最近更新排序，默认只露前 5 条；
-//   - 草稿态在当前工作区那组的最前摆一行虚拟的「新对话（尚未发送）」；
+//     会话按 cwd 归属（最长前缀），组内按置顶 + 最近更新 / 手动顺序排序，默认只露前 5 条；
+//   - 分组方式（按工作区 / 按工作区树 / 单列表）、排序方式（手动 / 最近更新）、
+//     归档筛选（隐藏已归档 / 全部 / 仅已归档）存本机（lib/sidebarView）；
+//   - 工作区可拖拽排序（落盘到后端 /api/workspaces/order），会话在手动排序下可拖拽；
+//   - 状态灯只画两档：需处理（审批挂起 / 出错，强调色）与完成未看（绿点）——
+//     所有 thread 共享同一个 app-server 进程，没有「独立进程」可指示，不画灰点；
 //   - 展开/收起状态落 localStorage，桌面与移动端抽屉两个实例共用一份；
 //   - 收起态（桌面）是一条 64px 图标栏，点品牌 Mark 展开。
-
-const OTHER_KEY = "__other__";
 
 interface Group {
   key: string;
@@ -45,6 +76,20 @@ interface Group {
   exists: boolean;
   workspace: WorkspaceEntry | null;
   conversations: Conversation[];
+  /** 按工作区树分组时的缩进层级。 */
+  depth: number;
+}
+
+interface DragState {
+  id: string;
+  groupKey: string;
+  pinned: boolean;
+  over: { id: string; half: DropHalf } | null;
+}
+
+interface WsDragState {
+  path: string;
+  over: { path: string; half: DropHalf } | null;
 }
 
 export function LeftSidebar({
@@ -70,15 +115,32 @@ export function LeftSidebar({
   const setCurrentWorkspace = useAppStore((s) => s.setCurrentWorkspace);
   const removeWorkspace = useAppStore((s) => s.removeWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
+  const reorderWorkspaces = useAppStore((s) => s.reorderWorkspaces);
   const loadWorkspaces = useAppStore((s) => s.loadWorkspaces);
+  const pinConversation = useAppStore((s) => s.pinConversation);
+  const archiveConversation = useAppStore((s) => s.archiveConversation);
+  const deleteConversation = useAppStore((s) => s.deleteConversation);
+  const renameConversation = useAppStore((s) => s.renameConversation);
   const setView = useAppStore((s) => s.setView);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [menuFor, setMenuFor] = useState<string | null>(null);
-  const [wsMenu, setWsMenu] = useState<string | null>(null);
+  const [convMenu, setConvMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
+  const [wsMenu, setWsMenu] = useState<{ key: string; anchor: HTMLElement } | null>(null);
+  const [viewAnchor, setViewAnchor] = useState<HTMLElement | null>(null);
   const [moreSessions, setMoreSessions] = useState<Set<string>>(() => new Set());
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  // 分组 / 排序 / 归档筛选（对齐 ccweb / dsh 的工作区菜单），随设备持久化。
+  const [viewOpts, setViewOpts] = useState<SidebarView>(loadView);
+  // 手动排序的顺序表：{ 工作区路径（或 __flat__）: [会话 id…] }，本机偏好。
+  const [order, setOrder] = useState<Record<string, string[]>>(loadOrder);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [wsDrag, setWsDrag] = useState<WsDragState | null>(null);
+
+  useEffect(() => {
+    saveView(viewOpts);
+  }, [viewOpts]);
 
   const expanded = useExpandedWorkspaces();
   // 展开状态按当前工作区播种（第一次打开只展开当前那组）。
@@ -93,8 +155,15 @@ export function LeftSidebar({
     { key: "hooks" as const, label: "Hooks", icon: (size: number) => <IconHook size={size} /> },
   ];
 
+  const wsNameOf = (cwd: string | undefined): string => {
+    const p = workspaceFor(cwd, workspaces);
+    if (!p) return "其他对话";
+    const w = workspaces.find((x) => cleanPath(x.path) === p);
+    return w?.name || baseName(p);
+  };
+
   const groups = useMemo<Group[]>(() => {
-    const visible = conversations.filter((c) => !c.archived);
+    const visible = conversations.filter((c) => matchArchive(c, viewOpts.archive));
     const q = search.trim().toLowerCase();
     const matches = (c: Conversation, groupName: string) =>
       !q ||
@@ -102,17 +171,29 @@ export function LeftSidebar({
       (c.cwd || "").toLowerCase().includes(q) ||
       groupName.toLowerCase().includes(q);
 
-    const result: Group[] = workspaces.map((w) => ({
+    // 单列表：不分组，全部会话按当前排序排成一列（行上标出所属工作区）。
+    if (viewOpts.group === "flat") {
+      const all = sortGroup(visible, viewOpts.sort, order[FLAT_KEY] ?? []).filter((c) => matches(c, wsNameOf(c.cwd)));
+      return [{ key: FLAT_KEY, name: "", exists: true, workspace: null, conversations: all, depth: 0 }];
+    }
+
+    const entries =
+      viewOpts.group === "tree"
+        ? flattenWorkspaceTree(workspaces)
+        : workspaces.map((w) => ({ workspace: w, depth: 0 }));
+    const result: Group[] = entries.map(({ workspace: w, depth }) => ({
       key: w.path,
       name: w.name || baseName(w.path),
       exists: w.exists,
       workspace: w,
       conversations: [],
+      depth,
     }));
     const others: Conversation[] = [];
     for (const c of visible) {
-      const idx = workspaceIndexOf(c.cwd, workspaces);
-      if (idx >= 0) result[idx].conversations.push(c);
+      const p = workspaceFor(c.cwd, workspaces);
+      const g = p ? result.find((x) => cleanPath(x.key) === p) : undefined;
+      if (g) g.conversations.push(c);
       else others.push(c);
     }
     if (others.length > 0) {
@@ -122,14 +203,17 @@ export function LeftSidebar({
         exists: true,
         workspace: null,
         conversations: others,
+        depth: 0,
       });
     }
-    for (const g of result) g.conversations = sortConversations(g.conversations);
+    for (const g of result) g.conversations = sortGroup(g.conversations, viewOpts.sort, order[g.key] ?? []);
     if (!q) return result;
     return result
       .map((g) => ({ ...g, conversations: g.conversations.filter((c) => matches(c, g.name)) }))
       .filter((g) => g.conversations.length > 0 || g.name.toLowerCase().includes(q));
-  }, [conversations, workspaces, search]);
+    // wsNameOf 只依赖 workspaces（已在依赖里），不必单列。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversations, workspaces, viewOpts, order, search]);
 
   const startNewChat = () => {
     openNewChatDraft();
@@ -174,6 +258,208 @@ export function LeftSidebar({
     if (!window.confirm(`从工作区列表移除「${path}」？\n（不会删除目录本身，历史会话仍可在「其他对话」里找到。）`)) return;
     void removeWorkspace(path);
   };
+
+  // ---- 拖拽排序（工作区 / 手动排序下的会话） ----
+
+  const wsReorderable = viewOpts.group === "workspace" && !search.trim();
+  const convReorderable = viewOpts.sort === "manual" && !search.trim();
+
+  /** 当前显示的工作区顺序（拖拽与菜单上移/下移共用基准）。 */
+  const wsOrderNow = () => workspaces.map((w) => w.path);
+  const commitWsOrder = (next: string[]) => {
+    const cur = wsOrderNow();
+    // 顺序没变就什么都不做：避免拖到相邻等价位置时白写一次后端。
+    if (next.length === cur.length && next.every((p, i) => p === cur[i])) return;
+    void reorderWorkspaces(next);
+  };
+  const stepWsOrder = (path: string, delta: -1 | 1) => {
+    const cur = wsOrderNow();
+    const i = cur.indexOf(path);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= cur.length) return;
+    commitWsOrder(movePath(cur, path, cur[j], delta < 0 ? "before" : "after"));
+  };
+  const wsCanStep = (path: string, delta: -1 | 1) => {
+    const cur = wsOrderNow();
+    const i = cur.indexOf(path);
+    return i >= 0 && i + delta >= 0 && i + delta < cur.length;
+  };
+
+  const commitOrder = (key: string, next: string[]) => {
+    setOrder((prev) => {
+      const merged = { ...prev, [key]: next };
+      saveOrder(merged);
+      return merged;
+    });
+  };
+
+  const commitConvDrag = (d: DragState) => {
+    if (!d.over) return;
+    const g = groups.find((x) => x.key === d.groupKey);
+    if (!g) return;
+    commitOrder(d.groupKey, moveTo(order[d.groupKey] ?? [], g.conversations, d.id, d.over.id, d.over.half));
+  };
+  const stepConvOrder = (g: Group, id: string, delta: number) => {
+    commitOrder(g.key, moveStep(order[g.key] ?? [], g.conversations, id, delta));
+  };
+
+  // ---- 菜单 ----
+
+  const archivedCount = useMemo(
+    () => conversations.filter((c) => c.archived).length,
+    [conversations],
+  );
+
+  const viewItems: MenuItem[] = [
+    {
+      id: "g-workspace",
+      group: "分组方式",
+      label: "按工作区",
+      icon: <IconFolder size={13} className="text-muted" />,
+      checked: viewOpts.group === "workspace",
+      onSelect: () => setViewOpts((v) => ({ ...v, group: "workspace" })),
+    },
+    {
+      id: "g-tree",
+      label: "按工作区树",
+      icon: <IconGitBranch size={13} className="text-muted" />,
+      checked: viewOpts.group === "tree",
+      onSelect: () => setViewOpts((v) => ({ ...v, group: "tree" })),
+    },
+    {
+      id: "g-flat",
+      label: "单列表",
+      icon: <IconPanel size={13} className="text-muted" />,
+      checked: viewOpts.group === "flat",
+      onSelect: () => setViewOpts((v) => ({ ...v, group: "flat" })),
+    },
+    {
+      id: "s-manual",
+      group: "排序方式",
+      label: "手动排序",
+      icon: <IconDots size={13} className="text-muted" />,
+      checked: viewOpts.sort === "manual",
+      onSelect: () => setViewOpts((v) => ({ ...v, sort: "manual" })),
+    },
+    {
+      id: "s-recent",
+      label: "最近更新",
+      icon: <IconClock size={13} className="text-muted" />,
+      checked: viewOpts.sort === "recent",
+      onSelect: () => setViewOpts((v) => ({ ...v, sort: "recent" })),
+    },
+    {
+      id: "f-hide",
+      group: "筛选会话",
+      label: "隐藏已归档",
+      icon: <IconArchive size={13} className="text-muted" />,
+      checked: viewOpts.archive === "hide",
+      onSelect: () => setViewOpts((v) => ({ ...v, archive: "hide" })),
+    },
+    {
+      id: "f-all",
+      label: "全部对话（显示已归档）",
+      icon: <IconHistory size={13} className="text-muted" />,
+      checked: viewOpts.archive === "all",
+      onSelect: () => setViewOpts((v) => ({ ...v, archive: "all" })),
+    },
+    {
+      id: "f-only",
+      label: `仅显示已归档${archivedCount ? `（${archivedCount}）` : ""}`,
+      icon: <IconArchive size={13} className="text-muted" />,
+      checked: viewOpts.archive === "only",
+      onSelect: () => setViewOpts((v) => ({ ...v, archive: "only" })),
+    },
+  ];
+
+  const convMenuConv = convMenu ? conversations.find((c) => c.id === convMenu.id) : undefined;
+  const convMenuGroup = convMenuConv
+    ? groups.find((g) => g.conversations.some((c) => c.id === convMenuConv.id))
+    : undefined;
+  const convItems: MenuItem[] = convMenuConv
+    ? [
+        {
+          id: "rename",
+          label: "重命名",
+          icon: <IconPencil size={13} className="text-muted" />,
+          onSelect: () => setRenamingId(convMenuConv.id),
+        },
+        {
+          id: "pin",
+          label: convMenuConv.pinned ? "取消置顶" : "置顶",
+          icon: <IconPin size={13} className={convMenuConv.pinned ? "text-brand" : "text-muted"} />,
+          onSelect: () => void pinConversation(convMenuConv.id, !convMenuConv.pinned),
+        },
+        {
+          id: "archive",
+          label: convMenuConv.archived ? "取消归档" : "归档",
+          icon: <IconArchive size={13} className={convMenuConv.archived ? "text-brand" : "text-muted"} />,
+          onSelect: () => void archiveConversation(convMenuConv.id, !convMenuConv.archived),
+        },
+        ...(convReorderable && convMenuGroup
+          ? [
+              {
+                id: "move-up",
+                label: "上移",
+                icon: <IconChevronUp size={13} className="text-muted" />,
+                onSelect: () => stepConvOrder(convMenuGroup, convMenuConv.id, -1),
+              },
+              {
+                id: "move-down",
+                label: "下移",
+                icon: <IconChevronDown size={13} className="text-muted" />,
+                onSelect: () => stepConvOrder(convMenuGroup, convMenuConv.id, 1),
+              },
+            ]
+          : []),
+        {
+          id: "delete",
+          label: "删除对话",
+          icon: <IconTrash size={13} />,
+          danger: true,
+          onSelect: () => {
+            if (window.confirm("删除这条对话？")) void deleteConversation(convMenuConv.id);
+          },
+        },
+      ]
+    : [];
+
+  const wsMenuGroup = wsMenu ? groups.find((g) => g.key === wsMenu.key) : undefined;
+  const wsItems: MenuItem[] = wsMenu
+    ? [
+        ...(wsReorderable
+          ? [
+              {
+                id: "move-up",
+                label: "上移",
+                icon: <IconChevronUp size={13} className="text-muted" />,
+                disabled: !wsCanStep(wsMenu.key, -1),
+                onSelect: () => stepWsOrder(wsMenu.key, -1),
+              },
+              {
+                id: "move-down",
+                label: "下移",
+                icon: <IconChevronDown size={13} className="text-muted" />,
+                disabled: !wsCanStep(wsMenu.key, 1),
+                onSelect: () => stepWsOrder(wsMenu.key, 1),
+              },
+            ]
+          : []),
+        {
+          id: "rename",
+          label: "重命名",
+          icon: <IconPencil size={13} className="text-muted" />,
+          onSelect: () => askRenameWorkspace(wsMenu.key, wsMenuGroup?.name ?? ""),
+        },
+        {
+          id: "remove",
+          label: "移除工作区",
+          icon: <IconTrash size={13} />,
+          danger: true,
+          onSelect: () => askRemoveWorkspace(wsMenu.key),
+        },
+      ]
+    : [];
 
   // ---- 收起态（桌面 64px 图标栏，对齐 ccweb） ----
   if (collapsed) {
@@ -224,6 +510,8 @@ export function LeftSidebar({
       </aside>
     );
   }
+
+  const viewOptsActive = viewOpts.group !== "workspace" || viewOpts.sort !== "recent" || viewOpts.archive !== "hide";
 
   return (
     <aside className="flex h-full w-[280px] shrink-0 flex-col border-r border-line bg-panel">
@@ -346,6 +634,22 @@ export function LeftSidebar({
                   </button>
                   <button
                     type="button"
+                    title="分组、排序与筛选"
+                    aria-label="分组、排序与筛选"
+                    aria-haspopup="menu"
+                    aria-expanded={viewAnchor !== null}
+                    onClick={(e) => {
+                      const anchor = e.currentTarget;
+                      setViewAnchor((prev) => (prev ? null : anchor));
+                    }}
+                    className={`rounded-md p-1 hover:bg-panel-strong ${
+                      viewOptsActive ? "text-brand" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    <IconSliders size={14} />
+                  </button>
+                  <button
+                    type="button"
                     title="添加工作区"
                     aria-label="添加工作区"
                     onClick={() => setPickerOpen(true)}
@@ -379,6 +683,43 @@ export function LeftSidebar({
             )}
 
             {groups.map((g) => {
+              // 单列表：没有工作区分组标题，行首标出所属工作区。
+              if (g.key === FLAT_KEY) {
+                return (
+                  <div key={FLAT_KEY} className="mb-1">
+                    {newChatDraft && !search.trim() && (
+                      <DraftRow onOpen={() => { openNewChatDraft(); onCloseMobile?.(); }} />
+                    )}
+                    {g.conversations.length === 0 && !newChatDraft && (
+                      <p className="px-2 py-1.5 text-[11px] text-faint">暂无对话</p>
+                    )}
+                    {g.conversations.map((c) => (
+                      <SessionRow
+                        key={c.id}
+                        conv={c}
+                        groupKey={FLAT_KEY}
+                        active={c.id === activeId}
+                        showWorkspace
+                        workspaceName={wsNameOf(c.cwd)}
+                        reorderable={convReorderable}
+                        drag={drag}
+                        setDrag={setDrag}
+                        onDropDrag={commitConvDrag}
+                        renaming={renamingId === c.id}
+                        onStartRename={() => setRenamingId(c.id)}
+                        onRenameEnd={() => setRenamingId(null)}
+                        onRename={(title) => void renameConversation(c.id, title)}
+                        onOpen={() => {
+                          void openConversation(c.id);
+                          onCloseMobile?.();
+                        }}
+                        onMenu={(anchor) => setConvMenu(anchor ? { id: c.id, anchor } : null)}
+                      />
+                    ))}
+                  </div>
+                );
+              }
+
               const open = expanded.has(g.key) || Boolean(search.trim());
               const isCurrent = g.key === currentWorkspace;
               const holdsActive = Boolean(activeId) && g.conversations.some((c) => c.id === activeId);
@@ -389,11 +730,74 @@ export function LeftSidebar({
                   : g.conversations.slice(0, SESSION_GROUP_LIMIT);
               const hiddenCount = g.conversations.length - shown.length;
               const showDraftRow = newChatDraft && isCurrent && !search.trim() && Boolean(g.workspace);
+              const wsDraggable = wsReorderable && g.key !== OTHER_KEY && g.exists;
 
               return (
-                <div key={g.key} className="mb-1">
+                <div
+                  key={g.key}
+                  className="mb-1"
+                  style={g.depth > 0 ? { marginLeft: g.depth * 12 } : undefined}
+                >
                   {/* 工作区行：只负责展开/收起（对齐 ccweb），不切当前工作区 */}
-                  <div className="group/ws side-row relative gap-1" data-workspace={g.key}>
+                  <div
+                    className={`group/ws side-row relative gap-1 ${
+                      wsDraggable ? "cursor-grab" : ""
+                    } ${wsDrag?.path === g.key ? "cursor-grabbing select-none opacity-50" : ""}`}
+                    data-workspace={g.key}
+                    draggable={wsDraggable}
+                    onDragStart={
+                      wsDraggable
+                        ? (e: ReactDragEvent<HTMLDivElement>) => {
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", g.key);
+                            setWsDrag({ path: g.key, over: null });
+                          }
+                        : undefined
+                    }
+                    onDragOver={
+                      wsDraggable
+                        ? (e: ReactDragEvent<HTMLDivElement>) => {
+                            if (!wsDrag) return;
+                            if (wsDrag.path === g.key) {
+                              setWsDrag((prev) => (prev?.over ? { ...prev, over: null } : prev));
+                              return;
+                            }
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = "move";
+                            const half = dropHalf(e.clientY, e.currentTarget.getBoundingClientRect());
+                            setWsDrag((prev) =>
+                              prev && prev.over?.path === g.key && prev.over.half === half
+                                ? prev
+                                : prev
+                                  ? { ...prev, over: { path: g.key, half } }
+                                  : prev,
+                            );
+                          }
+                        : undefined
+                    }
+                    onDrop={
+                      wsDraggable
+                        ? (e: ReactDragEvent<HTMLDivElement>) => {
+                            if (!wsDrag?.over || wsDrag.over.path === wsDrag.path) {
+                              setWsDrag(null);
+                              return;
+                            }
+                            e.preventDefault();
+                            commitWsOrder(movePath(wsOrderNow(), wsDrag.path, wsDrag.over.path, wsDrag.over.half));
+                            setWsDrag(null);
+                          }
+                        : undefined
+                    }
+                    onDragEnd={wsDraggable ? () => setWsDrag(null) : undefined}
+                  >
+                    {wsDrag?.over?.path === g.key && wsDrag.path !== g.key && (
+                      <span
+                        aria-hidden
+                        className={`side-drop-line ${
+                          wsDrag.over.half === "before" ? "side-drop-line-before" : "side-drop-line-after"
+                        }`}
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => onWorkspaceClick(g)}
@@ -421,49 +825,22 @@ export function LeftSidebar({
                     </button>
                     {g.workspace && (
                       <>
-                        <div className="relative">
-                          <button
-                            type="button"
-                            title="工作区操作"
-                            aria-label={`工作区操作 ${g.key}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setWsMenu(wsMenu === g.key ? null : g.key);
-                            }}
-                            className={`rounded-md p-0.5 text-muted transition hover:bg-black/5 hover:text-ink ${
-                              wsMenu === g.key ? "block" : "opacity-0 group-hover/ws:opacity-100"
-                            }`}
-                          >
-                            <IconDots size={13} />
-                          </button>
-                          {wsMenu === g.key && (
-                            <>
-                              <div className="fixed inset-0 z-20" onClick={() => setWsMenu(null)} />
-                              <div className="absolute right-0 top-full z-30 mt-1 w-36 rounded-xl border border-line bg-canvas py-1 shadow-soft">
-                                <button
-                                  type="button"
-                                  className="block w-full px-3 py-1.5 text-left text-[12px] text-ink hover:bg-panel"
-                                  onClick={() => {
-                                    setWsMenu(null);
-                                    askRenameWorkspace(g.key, g.name);
-                                  }}
-                                >
-                                  重命名
-                                </button>
-                                <button
-                                  type="button"
-                                  className="block w-full px-3 py-1.5 text-left text-[12px] text-danger hover:bg-danger/10"
-                                  onClick={() => {
-                                    setWsMenu(null);
-                                    askRemoveWorkspace(g.key);
-                                  }}
-                                >
-                                  移除工作区
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          title="工作区操作"
+                          aria-label={`工作区操作 ${g.key}`}
+                          aria-haspopup="menu"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const anchor = e.currentTarget;
+                            setWsMenu(wsMenu?.key === g.key ? null : { key: g.key, anchor });
+                          }}
+                          className={`rounded-md p-0.5 text-muted transition hover:bg-black/5 hover:text-ink ${
+                            wsMenu?.key === g.key ? "block" : "opacity-0 group-hover/ws:opacity-100"
+                          }`}
+                        >
+                          <IconDots size={13} />
+                        </button>
                         <button
                           type="button"
                           title="在此工作区新建对话"
@@ -481,7 +858,7 @@ export function LeftSidebar({
                   </div>
 
                   {open && (
-                    <div className="mb-1 mt-0.5 ml-3 space-y-0.5 border-l border-line pl-2">
+                    <div className="mb-1 mt-0.5 space-y-0.5">
                       {showDraftRow && <DraftRow onOpen={() => { openNewChatDraft(); onCloseMobile?.(); }} />}
                       {g.conversations.length === 0 && !showDraftRow && (
                         <p className="px-2 py-1.5 text-[11px] text-faint">暂无对话</p>
@@ -490,13 +867,21 @@ export function LeftSidebar({
                         <SessionRow
                           key={c.id}
                           conv={c}
+                          groupKey={g.key}
                           active={c.id === activeId}
-                          menuOpen={menuFor === c.id}
-                          onMenu={(v) => setMenuFor(v ? c.id : null)}
+                          reorderable={convReorderable}
+                          drag={drag}
+                          setDrag={setDrag}
+                          onDropDrag={commitConvDrag}
+                          renaming={renamingId === c.id}
+                          onStartRename={() => setRenamingId(c.id)}
+                          onRenameEnd={() => setRenamingId(null)}
+                          onRename={(title) => void renameConversation(c.id, title)}
                           onOpen={() => {
                             void openConversation(c.id);
                             onCloseMobile?.();
                           }}
+                          onMenu={(anchor) => setConvMenu(anchor ? { id: c.id, anchor } : null)}
                         />
                       ))}
                       {hiddenCount > 0 && (
@@ -507,7 +892,7 @@ export function LeftSidebar({
                           }
                           className="side-row text-faint hover:text-ink-2"
                         >
-                          <span className="pl-[14px] text-[11.5px]">
+                          <span className="pl-[22px] text-[11.5px]">
                             展开其余 {hiddenCount} 个会话
                           </span>
                         </button>
@@ -533,6 +918,31 @@ export function LeftSidebar({
         </button>
       </div>
 
+      <Menu
+        open={viewAnchor !== null}
+        anchor={viewAnchor}
+        onClose={() => setViewAnchor(null)}
+        width={236}
+        align="end"
+        items={viewItems}
+      />
+
+      <Menu
+        open={convMenu !== null}
+        anchor={convMenu?.anchor ?? null}
+        onClose={() => setConvMenu(null)}
+        width={200}
+        items={convItems}
+      />
+
+      <Menu
+        open={wsMenu !== null}
+        anchor={wsMenu?.anchor ?? null}
+        onClose={() => setWsMenu(null)}
+        width={180}
+        items={wsItems}
+      />
+
       {pickerOpen && (
         <WorkspacePickerModal
           onClose={() => setPickerOpen(false)}
@@ -556,7 +966,7 @@ function DraftRow({ onOpen }: { onOpen: () => void }) {
         aria-label="新对话（尚未发送）"
         className="flex min-w-0 flex-1 items-center gap-2 text-left"
       >
-        {/* 状态点空着：草稿态没有进程，画任何颜色的点都是假的 */}
+        {/* 状态灯位空着：草稿态没有 thread，也没有任何需要指示的状态 */}
         <span className="h-[14px] w-[14px] shrink-0" />
         <span className="truncate text-[12px] font-medium text-ink">新对话</span>
       </button>
@@ -566,36 +976,107 @@ function DraftRow({ onOpen }: { onOpen: () => void }) {
 
 function SessionRow({
   conv,
+  groupKey,
   active,
-  menuOpen,
-  onMenu,
+  showWorkspace = false,
+  workspaceName = "",
+  reorderable,
+  drag,
+  setDrag,
+  onDropDrag,
+  renaming,
+  onStartRename,
+  onRenameEnd,
+  onRename,
   onOpen,
+  onMenu,
 }: {
   conv: Conversation;
+  groupKey: string;
   active: boolean;
-  menuOpen: boolean;
-  onMenu: (open: boolean) => void;
+  showWorkspace?: boolean;
+  workspaceName?: string;
+  reorderable: boolean;
+  drag: DragState | null;
+  setDrag: (d: DragState | null) => void;
+  onDropDrag: (d: DragState) => void;
+  renaming: boolean;
+  onStartRename: () => void;
+  onRenameEnd: () => void;
+  onRename: (title: string) => void;
   onOpen: () => void;
+  onMenu: (anchor: HTMLElement | null) => void;
 }) {
-  const [renaming, setRenaming] = useState(false);
-  const deleteConversation = useAppStore((s) => s.deleteConversation);
-  const renameConversation = useAppStore((s) => s.renameConversation);
+  const byThread = useAppStore((s) => s.byThread);
+  const doneIds = useAppStore((s) => s.doneIds);
+  const archiveConversation = useAppStore((s) => s.archiveConversation);
+  const pinConversation = useAppStore((s) => s.pinConversation);
 
   const title = conv.title || (conv.threadId ? conv.threadId.slice(0, 8) : "新对话");
+  const mark = sessionMark(conv, byThread, doneIds);
+  const marker = drag?.over?.id === conv.id ? drag.over.half : null;
+  const draggable = reorderable;
 
   return (
     <div
-      className={`group/session side-row py-1.5 pr-1.5 ${active ? "bg-panel-strong" : ""}`}
+      className={`group/session side-row relative gap-1 py-1.5 pr-1.5 ${active ? "bg-panel-strong" : ""} ${
+        drag?.id === conv.id ? "opacity-50" : ""
+      }`}
       data-active={active ? "true" : undefined}
+      draggable={draggable}
+      onDragStart={
+        draggable
+          ? (e: ReactDragEvent<HTMLDivElement>) => {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", conv.id);
+              setDrag({ id: conv.id, groupKey, pinned: Boolean(conv.pinned), over: null });
+            }
+          : undefined
+      }
+      onDragOver={
+        draggable
+          ? (e: ReactDragEvent<HTMLDivElement>) => {
+              if (!drag) return;
+              const valid = canDrop(drag, conv, groupKey);
+              if (valid) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+              }
+              // 提示线永远跟着指针所在的那一行：飘到不能落的行（自己 / 置顶组）上就收掉。
+              const over = valid
+                ? { id: conv.id, half: dropHalf(e.clientY, e.currentTarget.getBoundingClientRect()) }
+                : null;
+              setDrag(
+                drag.over?.id === over?.id && drag.over?.half === over?.half
+                  ? drag
+                  : { ...drag, over },
+              );
+            }
+          : undefined
+      }
+      onDrop={
+        draggable
+          ? (e: ReactDragEvent<HTMLDivElement>) => {
+              if (!drag) return;
+              e.preventDefault();
+              onDropDrag(drag);
+              setDrag(null);
+            }
+          : undefined
+      }
+      onDragEnd={draggable ? () => setDrag(null) : undefined}
     >
       <button
         type="button"
         onClick={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        className={`flex min-w-0 flex-1 items-center gap-2 text-left ${conv.archived ? "opacity-60" : ""}`}
       >
         <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
-          <SessionDot threadId={conv.threadId} />
+          <SessionDot mark={mark} />
         </span>
+        {showWorkspace && (
+          <span className="max-w-[38%] shrink-0 truncate text-[10px] text-faint">{workspaceName}</span>
+        )}
         {renaming ? (
           <input
             autoFocus
@@ -603,12 +1084,12 @@ function SessionRow({
             onClick={(e) => e.stopPropagation()}
             onBlur={(e) => {
               const v = e.target.value.trim();
-              if (v && v !== title) void renameConversation(conv.id, v);
-              setRenaming(false);
+              if (v && v !== title) onRename(v);
+              onRenameEnd();
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-              if (e.key === "Escape") setRenaming(false);
+              if (e.key === "Escape") onRenameEnd();
             }}
             className="min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-[12px] text-ink"
           />
@@ -616,76 +1097,85 @@ function SessionRow({
           <span
             onDoubleClick={(e) => {
               e.stopPropagation();
-              setRenaming(true);
+              onStartRename();
             }}
             className={`truncate text-[12px] ${active ? "font-medium text-ink" : "text-ink-2"}`}
           >
             {title}
           </span>
         )}
+        {conv.pinned && <IconPin size={11} className="shrink-0 text-brand" />}
+        {conv.archived && (
+          <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted">归档</span>
+        )}
       </button>
 
-      {/* 行尾「更多」菜单：悬停显形 */}
-      <div className="relative">
+      {/* 行尾快捷操作：悬停显形（对齐 ccweb），触屏/菜单里同样能点 */}
+      <div className="flex items-center gap-0.5 opacity-0 transition group-hover/session:opacity-100">
+        <button
+          type="button"
+          title={conv.archived ? "取消归档" : "归档"}
+          aria-label={conv.archived ? "取消归档" : "归档"}
+          onClick={(e) => {
+            e.stopPropagation();
+            void archiveConversation(conv.id, !conv.archived);
+          }}
+          className={`rounded p-0.5 hover:bg-black/5 ${
+            conv.archived ? "text-brand" : "text-muted hover:text-ink"
+          }`}
+        >
+          <IconArchive size={13} />
+        </button>
+        <button
+          type="button"
+          title={conv.pinned ? "取消置顶" : "置顶"}
+          aria-label={conv.pinned ? "取消置顶" : "置顶"}
+          aria-pressed={Boolean(conv.pinned)}
+          onClick={(e) => {
+            e.stopPropagation();
+            void pinConversation(conv.id, !conv.pinned);
+          }}
+          className={`rounded p-0.5 hover:bg-black/5 ${conv.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
+        >
+          <IconPin size={13} />
+        </button>
         <button
           type="button"
           aria-label="会话菜单"
+          aria-haspopup="menu"
           onClick={(e) => {
             e.stopPropagation();
-            onMenu(!menuOpen);
+            onMenu(e.currentTarget);
           }}
-          className={`rounded p-0.5 text-muted hover:bg-black/5 ${
-            menuOpen ? "block" : "opacity-0 group-hover/session:opacity-100"
-          }`}
+          className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink"
         >
           <IconDots size={13} />
         </button>
-        {menuOpen && (
-          <>
-            <div className="fixed inset-0 z-20" onClick={() => onMenu(false)} />
-            <div className="absolute right-0 top-full z-30 mt-1 w-32 rounded-xl border border-line bg-canvas py-1 shadow-soft">
-              <button
-                type="button"
-                className="block w-full px-3 py-1.5 text-left text-[12px] text-ink hover:bg-panel"
-                onClick={() => {
-                  onMenu(false);
-                  setRenaming(true);
-                }}
-              >
-                重命名
-              </button>
-              <button
-                type="button"
-                className="block w-full px-3 py-1.5 text-left text-[12px] text-danger hover:bg-danger/10"
-                onClick={() => {
-                  onMenu(false);
-                  if (window.confirm("删除这条对话？")) void deleteConversation(conv.id);
-                }}
-              >
-                删除对话
-              </button>
-            </div>
-          </>
-        )}
       </div>
+
+      {marker && (
+        <span
+          aria-hidden
+          className={`side-drop-line ${marker === "before" ? "side-drop-line-before" : "side-drop-line-after"}`}
+        />
+      )}
     </div>
   );
 }
 
-function SessionDot({ threadId }: { threadId?: string }) {
-  const byThread = useAppStore((s) => s.byThread);
-  if (!threadId || !byThread[threadId]?.snapshot) {
-    return <span className="h-1.5 w-1.5 rounded-full bg-faint/60" />;
-  }
-  const snap = byThread[threadId]!.snapshot!;
-  const st = snap.status;
-  const cls =
-    st === "active"
-      ? "bg-brand"
-      : st === "systemError"
-        ? "bg-danger"
-        : snap.pending?.length
-          ? "bg-warn"
-          : "bg-ok";
-  return <span className={`h-1.5 w-1.5 rounded-full ${cls}`} title={st} />;
+/**
+ * 侧栏状态灯（对齐 ccweb 的 StateDot，但只保留两档）：
+ *   - 需处理：审批挂起 / thread 出错 → 强调色点；
+ *   - 完成未看：一轮在别的对话里跑完 → 绿点。
+ * 其余一律不画：所有 thread 共享同一个 app-server 进程，「未运行」灰点在这里没有含义。
+ */
+function SessionDot({ mark }: { mark: "attention" | "done" | null }) {
+  if (!mark) return null;
+  const cls = mark === "attention" ? "bg-brand" : "bg-ok";
+  return (
+    <span
+      className={`h-1.5 w-1.5 rounded-full ${cls}`}
+      title={mark === "attention" ? "需要处理" : "已完成"}
+    />
+  );
 }

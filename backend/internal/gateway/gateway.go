@@ -144,6 +144,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/workspaces", s.handleWorkspaces)
 	s.mux.HandleFunc("/api/workspaces/current", s.handleWorkspaceCurrent)
 	s.mux.HandleFunc("/api/workspaces/rename", s.handleWorkspaceRename)
+	s.mux.HandleFunc("/api/workspaces/order", s.handleWorkspaceOrder)
 	s.mux.HandleFunc("/api/git", s.handleGit)
 	s.mux.HandleFunc("/ws/terminal", s.handleTerminalWS)
 	s.mux.HandleFunc("/api/codex/", s.handleCodexDeploy)
