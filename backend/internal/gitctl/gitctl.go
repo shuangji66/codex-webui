@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"codexwebui/backend/internal/envpath"
 	"codexwebui/backend/internal/netproxy"
 )
 
@@ -629,17 +630,10 @@ func gitEnv(inherited []string) []string {
 		out = append(out, netproxy.Env(proxySource())...)
 	}
 	out = append(out, "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
-	return ensurePath(out)
-}
-
-// ensurePath 保证子进程环境里有非空 PATH（启动器可能没给 PATH）。
-func ensurePath(env []string) []string {
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "PATH=") && strings.TrimSpace(kv[len("PATH="):]) != "" {
-			return env
-		}
-	}
-	return append(env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	// 只补子进程的 PATH 不够：exec.Command 解析 "git" 用的是**本进程**的 PATH
+	// （空 PATH 时 LookPath 直接失败，不会回落到 /bin:/usr/bin）。真正的兜底在
+	// 装配层的 envpath.Apply()，这里只是别让子进程环境缺这一项。
+	return envpath.Ensure(out)
 }
 
 // limitedBuffer 是带上限的 stdout/stderr 收集器。

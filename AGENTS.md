@@ -191,6 +191,19 @@ frontend/
       会去要 `codex-auto-review`（第三方中转不认，报 404），写成本模型就走同一个 provider。
     - `thread/settings/updated` 推送的 `approvalPolicy` / `approvalsReviewer` 前端要读
       （`threadState.ts`）——后端 `events.go` 是读的，前端漏读会让档位显示停在旧值。
+23. **飞牛启动脚本不 export PATH → 进程里根本没有 PATH**：`packaging/fnos/cmd/main`（以及飞牛
+    模板生成的 `/var/apps/<pkg>/cmd/main`）只 export 了 `CODEXWEBUI_SOCK` / `CODEXWEBUI_BASEURL`，
+    而启动器是**空环境 exec**；bash 会补一个默认 PATH，但那是 shell 变量、**不导出**，于是
+    `codex-webui` 进程的 `os.Getenv("PATH")` 是空串。Go 的 `exec.LookPath` 对空 PATH 直接失败
+    （不会回落到 `/bin:/usr/bin`），表现是 Git 面板报
+    `exec: "git": executable file not found in $PATH`、内置终端找不到 bash/sh（codex 会话不受影响，
+    它用托管版本绝对路径启动）。两条硬规矩：
+    - 兜底必须打在**本进程**环境上（`main.go` 的 `envpath.Apply()`）——只给子进程 `cmd.Env` 补 PATH
+      **没用**，`exec.Command` 解析可执行文件路径读的是本进程的 PATH（`gitctl.ensurePath` 曾因此
+      形同虚设，单测里 PATH 正常也测不出来）；
+    - 拼子进程 PATH 一律用 `envpath.Effective()`，不要裸 `os.Getenv("PATH")`：
+      `codexenv.ChildEnv` 曾拼出 `/opt/codex/bin:`，`/usr/bin` 整个丢掉。
+    回归测试：`envpath_test.go`、`codexenv/env_test.go`、`gitctl/proxy_test.go`、`terminal/terminal_test.go`。
 
 ## 4. 飞牛与双通道约定
 

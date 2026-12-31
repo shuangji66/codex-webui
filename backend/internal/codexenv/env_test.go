@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"codexwebui/backend/internal/envpath"
 )
 
 func TestResolveHomeFallsBackWhenDefaultHomeUnwritable(t *testing.T) {
@@ -112,5 +114,17 @@ func TestChildEnvStripsInheritedProxy(t *testing.T) {
 	env := ChildEnv("/writable/codex-home", "/opt/codex/bin/codex")
 	if strings.Contains(strings.Join(env, "\n"), "http://inherited:3128") {
 		t.Fatalf("ChildEnv 不该继承宿主机代理: %v", env)
+	}
+}
+
+// 回归：飞牛启动脚本没 export PATH，父进程 PATH 为空。曾经直接用 os.Getenv("PATH")
+// 拼接，结果 PATH 变成 "/opt/codex/bin:"——/usr/bin 整个丢了，codex 的 shell 工具
+// 连 git / rg 都找不到。
+func TestChildEnvFallsBackToDefaultPathWhenParentPathEmpty(t *testing.T) {
+	t.Setenv("PATH", "")
+	env := ChildEnv("/writable/codex-home", "/opt/codex/bin/codex")
+	joined := strings.Join(env, "\n")
+	if !strings.Contains(joined, "PATH=/opt/codex/bin:"+envpath.Default+"\n") {
+		t.Fatalf("父进程 PATH 为空时应回落到默认 PATH，得到: %s", joined)
 	}
 }
