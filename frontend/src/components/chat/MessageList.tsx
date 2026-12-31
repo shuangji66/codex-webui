@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PendingApproval, Snapshot, Turn } from "../../transport/types";
 import { ItemCard } from "./ItemCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { ProcessGroup, TurnCollapse } from "./ProcessGroup";
 import { fileChangeView } from "../../lib/items";
+import { IconChevronDown } from "../common/Icons";
+import { ScrollFollow, useFollowGrowth, withMomentumStopped } from "../../lib/scrollFollow";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -35,8 +37,45 @@ export function MessageList({
   pending: PendingApproval[];
   onResolve: (requestId: string, result: unknown) => Promise<void>;
 }) {
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const [stickBottom, setStickBottom] = useState(true);
+  const scroller = useRef<HTMLDivElement>(null);
+  /** 滚动内容的外层：它的高度变化（展开折叠块、图片加载）触发贴底跟随。 */
+  const content = useRef<HTMLDivElement>(null);
+  /**
+   * 贴底跟随的意图与归因（见 `lib/scrollFollow`）：往上翻就停、回到底部恢复。
+   * 不用「上一次 scroll 的位置」判方向：内容变短（收起过程）、输入框聚焦、
+   * 浏览器自己的 scroll anchoring 都会产生朝上的位移，但它们不是读者在往上滚。
+   */
+  const [follow] = useState(() => new ScrollFollow(true));
+  const [atBottom, setAtBottom] = useState(true);
+  /** 不贴底时来了新内容：按钮上点一个提示点。 */
+  const [unseen, setUnseen] = useState(false);
+  /**
+   * 触屏按下「回到底部」之后，按钮先别卸载，原地透明地留到这次点击结束。
+   *
+   * 它在 `pointerdown` 就跳到底（触屏惯性期间浏览器会把第一次点按当成「刹车」吃掉，
+   * 只挂 onClick 就是「点一下没反应、得再点一下」）。可手指还在屏幕上：抬起时浏览器
+   * 要派发 `click`，按钮已经不在了——它按指尖位置重新命中判定，落到此刻在那个坐标上
+   * 的那一行（往往正是一条过程行），于是思维链自己展开。保留同一个元素、只把它变
+   * 透明并退出无障碍树，`click` 到达之后才真的卸载。
+   */
+  const [fabHeld, setFabHeld] = useState(false);
+  const fabTimer = useRef<number | null>(null);
+  const clearFabTimer = () => {
+    if (fabTimer.current !== null) {
+      window.clearTimeout(fabTimer.current);
+      fabTimer.current = null;
+    }
+  };
+  const releaseFab = () => {
+    clearFabTimer();
+    setFabHeld(false);
+  };
+  const holdFab = () => {
+    setFabHeld(true);
+    clearFabTimer();
+    // 兜底：松手信号真的不来（WebView 吞事件）时别让按钮一直留着。
+    fabTimer.current = window.setTimeout(releaseFab, 10_000);
+  };
 
   const turns = snapshot.turns;
   const view = useProcessView();
@@ -47,11 +86,24 @@ export function MessageList({
 
   /** 用户手动开合过的轮：键是 turn id，值是「要不要展开」。自动逻辑不再改它。 */
   const [manual, setManual] = useState<Record<string, boolean>>({});
-  // 换会话（快照换了）时清掉手动记录，免得旧的 turn id 命中新会话。
   const threadId = snapshot.meta.id;
-  useEffect(() => {
+  /** 上一次见到的最后一条用户消息 id：变了就说明「用户刚发了一条」，要强制回到底部。 */
+  const lastUser = useRef<string | null>(null);
+
+  // 换会话（快照换了）：清掉手动记录、复位跟随，并在绘制前贴到底。
+  useLayoutEffect(() => {
     setManual({});
-  }, [threadId]);
+    follow.resume();
+    setAtBottom(true);
+    setUnseen(false);
+    clearFabTimer();
+    setFabHeld(false);
+    lastUser.current = null;
+    const el = scroller.current;
+    if (el) follow.pin(el);
+    // 只认 threadId：turns 变化不该重跑（那会反复贴底）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadId, follow]);
 
   const collapsed = useMemo(
     () => collapsedTurns(turns, { manual, deferTail: timing === "onNextSend" }),
@@ -62,60 +114,150 @@ export function MessageList({
     setManual((prev) => ({ ...prev, [key]: collapsedNow }));
   }, []);
 
-  // 自动滚动到底部（只在用户本来就在底部时）。
-  useEffect(() => {
-    if (stickBottom) {
-      bottomRef.current?.scrollIntoView({ block: "end" });
+  // 每次提交后决定「视口该在哪」：自己刚发的一条无条件回到底、跟随中钉到底、
+  // 不跟随则只记一个「有新内容」的点。写在 layout 阶段，长对话打开不会先闪中段再跳底。
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const items = turns[turns.length - 1]?.items ?? [];
+    const tail = items[items.length - 1];
+    const sentNow = tail?.type === "userMessage" && tail.id !== lastUser.current;
+    if (tail?.type === "userMessage") lastUser.current = tail.id;
+    if (sentNow) {
+      follow.resume();
+      follow.pin(el);
+      setAtBottom(true);
+      setUnseen(false);
+      return;
     }
-  }, [turns, pending.length, stickBottom]);
+    if (follow.following) {
+      follow.pin(el);
+      setAtBottom(true);
+      setUnseen(false);
+      return;
+    }
+    setUnseen(true);
+  }, [turns, follow]);
+
+  // 内容变高（展开折叠块、图片加载完）也跟随贴底：只认条数变化的 effect 会漏掉这些。
+  useFollowGrowth(
+    scroller,
+    content,
+    () => follow.following,
+    (el) => follow.pin(el),
+  );
+
+  useEffect(
+    () => () => {
+      clearFabTimer();
+    },
+    [],
+  );
+
+  /** 一次 scroll 事件 = 一次位置变化，按它结算跟随意图（归因见 `ScrollFollow.read`）。 */
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const { metrics, movedByReader } = follow.read(el);
+    const following = follow.sample(metrics, movedByReader);
+    setAtBottom(following);
+    if (following) setUnseen(false);
+  };
+
+  const toBottom = () => {
+    const el = scroller.current;
+    if (!el) return;
+    follow.resume();
+    setAtBottom(true);
+    setUnseen(false);
+    // 不写 smooth：要跨过的可能是整段历史，而流式输出每帧都在长高会把动画打断成瞬移。
+    // 先掐掉惯性再写（触屏上惯性期间写的 scrollTop 会被丢弃或被随后几帧覆盖）。
+    withMomentumStopped(el, () => follow.pin(el));
+  };
 
   return (
-    <div
-      className="flex-1 overflow-y-auto px-4 py-4"
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        if (atBottom !== stickBottom) setStickBottom(atBottom);
-      }}
-    >
-      <div className="max-w-3xl mx-auto pb-8">
-        {turns.length === 0 && (
-          <div className="text-center text-sm text-muted py-16">
-            {snapshot.meta.preview || "还没有消息，发一条消息开始。"}
-          </div>
-        )}
-        {turns.map((turn, idx) => (
-          <TurnView
-            key={turn.id || idx}
-            turn={turn}
-            collapsed={collapsed[idx]}
-            folded={folded}
-            dense={dense}
-            grouping={grouping}
-            isTail={idx === turns.length - 1}
-            onToggle={toggleTurn}
-          />
-        ))}
+    <div className="relative min-h-0 flex-1">
+      {/* `overflow-x-hidden` 不能省：只写 `overflow-y-auto` 时另一轴的 visible 会被算成
+          auto，消息区就成了横向滚动容器——一条长路径 / 长文件名就能把整屏推出去。
+          正文靠 `[overflow-wrap:anywhere]` 折行，代码块与表格各自是内部横向滚动容器。 */}
+      <div
+        ref={scroller}
+        className="dsh-scroll dsh-chat-scroll h-full overflow-x-hidden overflow-y-auto"
+        onScroll={onScroll}
+      >
+        {/* `min-w-0` 显式拦住「子元素按 min-content 撑开」，与上面的 overflow-x-hidden
+            一起构成围栏。宽度与输入框共用 `--chat-content-width`，中轴才对得齐。 */}
+        <div
+          ref={content}
+          className="mx-auto w-full min-w-0 max-w-[var(--chat-content-width,820px)] px-4 pb-3 pt-4 md:px-6 md:pt-6"
+        >
+          {turns.length === 0 && (
+            <div className="py-16 text-center text-sm text-muted">
+              {snapshot.meta.preview || "还没有消息，发一条消息开始。"}
+            </div>
+          )}
+          {turns.map((turn, idx) => (
+            <TurnView
+              key={turn.id || idx}
+              turn={turn}
+              collapsed={collapsed[idx]}
+              folded={folded}
+              dense={dense}
+              grouping={grouping}
+              isTail={idx === turns.length - 1}
+              onToggle={toggleTurn}
+            />
+          ))}
 
-        {snapshot.plan && snapshot.plan.plan && snapshot.plan.plan.length > 0 && (
-          <PlanChecklist plan={snapshot.plan.plan} explanation={snapshot.plan.explanation} />
-        )}
+          {snapshot.plan && snapshot.plan.plan && snapshot.plan.plan.length > 0 && (
+            <PlanChecklist plan={snapshot.plan.plan} explanation={snapshot.plan.explanation} />
+          )}
 
-        {pending.map((pa) => (
-          <ApprovalCard key={pa.requestId} approval={pa} onResolve={onResolve} />
-        ))}
+          {pending.map((pa) => (
+            <ApprovalCard key={pa.requestId} approval={pa} onResolve={onResolve} />
+          ))}
 
-        {snapshot.diff && (
-          <details className="mt-4 rounded-xl border border-line bg-panel">
-            <summary className="px-3 py-2 text-xs text-muted cursor-pointer">本轮累计 diff</summary>
-            <pre className="mono text-xs text-ink-2 overflow-x-auto px-3 pb-3 max-h-80">
-              {snapshot.diff}
-            </pre>
-          </details>
-        )}
-
-        <div className="h-4" ref={bottomRef} />
+          {snapshot.diff && (
+            <details className="mt-4 rounded-xl border border-line bg-panel">
+              <summary className="cursor-pointer px-3 py-2 text-xs text-muted">本轮累计 diff</summary>
+              <pre className="mono thin-scroll max-h-80 overflow-x-auto px-3 pb-3 text-xs text-ink-2">
+                {snapshot.diff}
+              </pre>
+            </details>
+          )}
+        </div>
       </div>
+
+      {(!atBottom || fabHeld) && (
+        <div className="to-bottom-slot">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
+              holdFab();
+              toBottom();
+            }}
+            onClick={() => {
+              toBottom();
+              releaseFab();
+            }}
+            aria-label={unseen ? "有新内容，回到底部" : "回到底部"}
+            title="回到底部"
+            // 只在「本来就是它该消失的那一态」里隐形：留着它的唯一理由就是接住这次点击。
+            aria-hidden={(fabHeld && atBottom) || undefined}
+            tabIndex={fabHeld && atBottom ? -1 : undefined}
+            className={`pointer-events-auto relative flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-canvas/95 text-ink shadow-soft transition hover:bg-panel-strong ${
+              fabHeld && atBottom ? "opacity-0" : ""
+            }`}
+          >
+            <IconChevronDown size={16} />
+            {unseen && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-brand" />
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -50,29 +50,10 @@ import { RightSidebarSettings } from "./RightSidebarSettings";
 
 const TerminalView = lazy(() => import("./TerminalView"));
 
-const WIDTH_KEY = "codexwebui-right-width";
-const RIGHT_MIN_WIDTH = 300;
-const RIGHT_MAX_WIDTH = 680;
-const RIGHT_DEFAULT_WIDTH = 380;
-
 /** 标签拖拽的启动阈值：鼠标走出这么远才算拖，不误伤「点一下切过去」。 */
 const TAB_DRAG_THRESHOLD = 5;
 /** 手指按住多久算「把标签拿起来」（标签条是横向滚动容器，先长按才分得清拖与滚）。 */
 const TAB_LONG_PRESS_MS = 400;
-
-function readWidth(): number {
-  try {
-    const raw = Number(localStorage.getItem(WIDTH_KEY));
-    if (Number.isFinite(raw) && raw >= RIGHT_MIN_WIDTH) return Math.min(raw, RIGHT_MAX_WIDTH);
-  } catch {
-    // 隐私模式
-  }
-  return RIGHT_DEFAULT_WIDTH;
-}
-
-function clampWidth(width: number): number {
-  return Math.round(Math.min(Math.max(width, RIGHT_MIN_WIDTH), RIGHT_MAX_WIDTH));
-}
 
 const KIND_LABEL: Record<RightTabKind, string> = {
   files: "文件",
@@ -147,9 +128,6 @@ export function RightSidebar() {
   const surfaceSeq = useRef(0);
   /** 每份面自己的终端序号（新终端往后编）。 */
   const seqs = useRef(new Map<string, number>());
-
-  const [width, setWidth] = useState(readWidth);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   // 开始页第二层的「右侧栏设置」（不是标签、也不占会话存档）。
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -298,41 +276,6 @@ export function RightSidebar() {
       }
     });
   }, []);
-
-  // ── 宽度拖拽 ──────────────────────────────────────────────────────────────
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      const drag = dragRef.current;
-      if (!drag) return;
-      // 右侧栏在右边：鼠标往左拖是变宽。
-      const next = clampWidth(drag.startWidth + (drag.startX - e.clientX));
-      setWidth(next);
-      try {
-        localStorage.setItem(WIDTH_KEY, String(next));
-      } catch {
-        // 隐私模式
-      }
-    };
-    const onUp = () => {
-      dragRef.current = null;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, []);
-
-  const startDrag = (e: React.MouseEvent) => {
-    e.preventDefault();
-    dragRef.current = { startX: e.clientX, startWidth: width };
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  };
 
   // ── 标签操作 ──────────────────────────────────────────────────────────────
 
@@ -671,14 +614,7 @@ export function RightSidebar() {
   const onStartPage = activeTabId === "";
 
   return (
-    <div className="flex h-full min-h-0" style={{ width }} data-right-sidebar>
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        onMouseDown={startDrag}
-        className="w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-brand/20"
-        title="拖动调整宽度"
-      />
+    <div className="flex h-full min-h-0 w-full" data-right-sidebar>
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col border-l border-line bg-panel">
         {/* 标签条 */}
         <div className="flex h-14 shrink-0 items-center gap-1 border-b border-line pl-1.5 pr-1">

@@ -466,7 +466,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
   return (
     <div className={centered ? "shrink-0" : "shrink-0 px-3 pb-4 pt-2 md:px-6"}>
-      <div className={centered ? "" : "mx-auto max-w-3xl"}>
+      <div className={centered ? "" : "mx-auto w-full min-w-0 max-w-[var(--chat-content-width,820px)]"}>
         {/* 输入框上方：工作区胶囊（**仅草稿页**；对话一旦建立 cwd 就绑定了） */}
         {!conv && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5">

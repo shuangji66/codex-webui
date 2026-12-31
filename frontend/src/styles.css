@@ -54,6 +54,7 @@
   --c-warn: #b45309;
   --c-ok: #059669;
   --c-scroll: #d6d6da;
+  --c-scroll-hover: #b9b9bf;
   --c-code: #f7f7f8;
   --c-code-banner: #f1f1f3;
   --c-code-ink: #26282d;
@@ -94,6 +95,7 @@
   --c-warn: #fbbf24;
   --c-ok: #34d399;
   --c-scroll: #3a3f48;
+  --c-scroll-hover: #4b515d;
   --c-code: #16181d;
   --c-code-banner: #1c1f26;
   --c-code-ink: #d7dae0;
@@ -196,6 +198,60 @@ body {
   background: transparent;
 }
 
+/* 滚动容器：对齐 ccweb 的 `.dsh-scroll` / `.dsh-chat-scroll`。
+ *
+ * `overscroll-behavior: contain` 挡「滚到头把外层页面带走」；对话区那一份再收成
+ * `y: none`（把本层的橡皮筋回弹也关掉，整屏一直滚的地方每次甩到边界都弹一截很不利索），
+ * 并关掉浏览器的 scroll anchoring——它会在内容变化时偷偷改 scrollTop，和贴底跟随抢
+ * 同一个值，流式输出每帧长高时就是抖动。只加在对话区，不加在侧栏/代码块那些纯内容容器
+ * 上（它们正需要锚定来保位）。
+ *
+ * 标准属性（`scrollbar-width` / `scrollbar-color`）只给不认 `::-webkit-scrollbar` 的
+ * 浏览器（Firefox）：Chrome 121+ 只要设了标准属性就整体忽略 webkit 那份，滚动条退回
+ * 平台自带的 overlay 形态——直接压在内容上，一点占位都不让。所以关在 @supports 里。 */
+.dsh-scroll {
+  overscroll-behavior: contain;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .dsh-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-scroll) transparent;
+  }
+}
+.dsh-chat-scroll {
+  overflow-anchor: none;
+  overscroll-behavior-y: none;
+}
+.dsh-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.dsh-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dsh-scroll::-webkit-scrollbar-thumb {
+  background: var(--c-scroll);
+  border-radius: 999px;
+}
+.dsh-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--c-scroll-hover);
+}
+
+/* 「回到底部」按钮的槽位：贴着对话区的右下角，右沿与正文列右沿对齐（dsh 的
+ * `.toBottomSlot` 同一算法）——正文列居中、按钮落在它外面那截留白里，不压正文。
+ * 槽位自己 pointer-events-none，只有按钮接收点击。 */
+.to-bottom-slot {
+  position: absolute;
+  right: 0;
+  bottom: 16px;
+  left: 0;
+  z-index: 8;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: max(24px, calc((100% - var(--chat-content-width, 820px)) / 2));
+  pointer-events: none;
+}
+
 /* 禁止呼吸灯 / 无限 pulse 动画。 */
 .no-pulse *,
 .no-pulse {
@@ -212,10 +268,18 @@ body {
   font-size: var(--code-font-size);
 }
 
-/* Markdown 排版（对齐 ccweb 的代码块浅灰底、标题阶梯）。 */
+/* Markdown 排版（对齐 ccweb 的代码块浅灰底、标题阶梯）。
+ *
+ * `overflow-wrap: anywhere` 挂在根上：正文里的长路径 / 长 hash / 中文长串都没有断点，
+ * 不折行就会把正文列撑宽（对话区已 `overflow-x-hidden`，撑出去的部分等于被裁掉）。
+ * 代码块与表格各自是内部横向滚动容器，不靠这条折行。 */
+.md {
+  overflow-wrap: anywhere;
+}
 .md p {
   margin: 0.45em 0;
   line-height: 1.7;
+  white-space: pre-wrap;
 }
 .md pre {
   background: var(--c-code);
@@ -227,6 +291,7 @@ body {
   font-size: var(--code-font-size);
   line-height: 1.55;
   margin: 8px 0;
+  overflow-wrap: normal;
 }
 .md code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
