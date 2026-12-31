@@ -94,6 +94,22 @@ func (t *Thread) HandleNotification(method string, params json.RawMessage) {
 
 // HandleRequest 处理一条服务端请求（审批 / 提问）。返回 false 表示不是本 thread 的。
 func (t *Thread) HandleRequest(id json.RawMessage, method string, params json.RawMessage) bool {
+	return t.handleRequest(id, method, params, "")
+}
+
+// HandleChildRequest 处理一条**子代理 thread** 发来的请求（审批 / 提问）。
+//
+// 子代理 thread 不单独订阅：它发来的请求归到父 thread 上挂起、展示，前端只在
+// 父会话里看到这张审批卡。childID 是子代理自己的 thread id（记进 PendingApproval，
+// 界面据此提示「子代理在请求审批」）。
+//
+// 不能直接走 HandleRequest：它会按 params.threadId 校验归属，而那个字段是子代理
+// 自己的 id，永远不等于父 thread 的 id，会被当成「不是本 thread 的」丢掉。
+func (t *Thread) HandleChildRequest(id json.RawMessage, method string, params json.RawMessage, childID string) bool {
+	return t.handleRequest(id, method, params, childID)
+}
+
+func (t *Thread) handleRequest(id json.RawMessage, method string, params json.RawMessage, childID string) bool {
 	switch method {
 	case "item/commandExecution/requestApproval",
 		"item/fileChange/requestApproval",
@@ -122,7 +138,11 @@ func (t *Thread) HandleRequest(id json.RawMessage, method string, params json.Ra
 	pa.TurnID = head.TurnID
 	pa.ItemID = head.ItemID
 	pa.ApprovalID = head.ApprovalID
-	if pa.ThreadID != "" && pa.ThreadID != t.ID {
+	if childID != "" {
+		// 子代理的请求：threadId 是子代理自己的，不做归属校验，改为标记来源。
+		pa.FromSubagent = true
+		pa.AgentThreadID = childID
+	} else if pa.ThreadID != "" && pa.ThreadID != t.ID {
 		return false
 	}
 
@@ -333,7 +353,9 @@ func (t *Thread) onItemStarted(params json.RawMessage) {
 
 	t.mu.Lock()
 	t.addItemLocked(p.TurnID, it)
+	hook := t.onSubagent
 	t.mu.Unlock()
+	t.notifySubagents(it, hook)
 	t.emitThread(KindItemStarted, params)
 }
 
@@ -359,8 +381,20 @@ func (t *Thread) onItemCompleted(params json.RawMessage) {
 	delete(t.streamReasoning, it.ID)
 	delete(t.streamCommand, it.ID)
 	delete(t.streamPlan, it.ID)
+	hook := t.onSubagent
 	t.mu.Unlock()
+	t.notifySubagents(it, hook)
 	t.emitThread(KindItemCompleted, params)
+}
+
+// notifySubagents 把 item 里提到的子代理 thread id 逐个交给 hook（不持锁调用）。
+func (t *Thread) notifySubagents(it Item, hook func(string)) {
+	if hook == nil {
+		return
+	}
+	for _, id := range it.SubagentThreadIDs() {
+		hook(id)
+	}
 }
 
 func (t *Thread) onTextDelta(params json.RawMessage, kind string) {

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { IconCheck } from "./Icons";
+import { IconCheck, IconChevronRight, IconStop } from "./Icons";
 
 // 统一的浮层原语：Portal 渲染、视口内定位、点外部 / Esc 关闭（对齐 ccweb 的 common/Menu）。
 //
@@ -203,12 +203,38 @@ export interface MenuItem {
   icon?: ReactNode;
   /** 右侧灰色小字（快捷键、别名等）。 */
   hint?: ReactNode;
+  /**
+   * 点这一项**不关菜单**（就地切换 `expanded`，展开 `detail`）。
+   *
+   * 后台终端的列表就是这种：点一下在原地下钻看详情，菜单关掉再点开就看不到刚才那条了。
+   */
+  keepOpen?: boolean;
+  /** 与 `keepOpen` 配套的展开态；有 `detail` 时行尾会画一颗方向箭头。 */
+  expanded?: boolean;
+  /** 展开后渲染在这一行下面的详情块（`keepOpen` 的菜单项用）。 */
+  detail?: ReactNode;
   /** 分组标题：只在同组第一项前渲染一次。 */
   group?: string;
   /** 单选项的选中态（role=menuitemradio + 右侧对勾）。 */
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
+  /**
+   * 行尾的一颗独立图标按钮（例如「终止」一个后台终端）。
+   * 它在主按钮之外，所以不会顺带触发 `onSelect`，也不关菜单。
+   */
+  trailing?: {
+    label: string;
+    icon: ReactNode;
+    /**
+     * 二次确认的文案：设了之后第一下只把行尾那颗按钮换成它，第二下才真正执行。
+     *
+     * 确认态**就地**换按钮，不另开弹窗：浮层里再叠一层确认框要处理焦点、层级与
+     * 点外部关闭，而「终止一个后台命令」这种动作只需要多一次点击的缓冲。
+     */
+    confirmLabel?: string;
+    onSelect: () => void;
+  };
   onSelect: () => void;
 }
 
@@ -253,7 +279,17 @@ export function Menu({
   attachTo?: HTMLElement | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const height = menuHeight(items);
+  /**
+   * 首选高度：有可展开的详情（`MenuItem.detail`）时不能再用折叠态的估算封顶——
+   * 详情块的真实高度只有渲染后才知道，按 30px/行估出来的值被 MIN_PANEL_HEIGHT
+   * 抬到 120px 后，点开一行只能在那条窄缝里滚动。面板本身没有固定高度，
+   * 放宽到通用上限不会留空白。
+   */
+  const height = items.some((it) => it.detail !== undefined)
+    ? Math.max(menuHeight(items), panelMaxHeight())
+    : menuHeight(items);
+  // 正在等第二下确认的那一行（`trailing.confirmLabel` 的行尾按钮）。
+  const [confirming, setConfirming] = useState<string | null>(null);
   // 两个定位 hook 都调用（hook 不能条件调用），没在用的那个收到 open=false 只返回 null。
   const attached = useAttachedPanel(attachTo, open && attachTo !== null, height);
   const anchored = useAnchoredPanel(anchor, open && attachTo === null, width, height, align);
@@ -265,6 +301,14 @@ export function Menu({
   useEffect(() => {
     if (stale) onClose();
   }, [stale, onClose]);
+
+  // 菜单一关就复位确认态；那一行自己消失了（任务跑完）也要复位。
+  useEffect(() => {
+    if (!open) setConfirming(null);
+  }, [open]);
+  useEffect(() => {
+    if (confirming !== null && !items.some((item) => item.id === confirming)) setConfirming(null);
+  }, [confirming, items]);
 
   if (!open || stale || !pos) return null;
   return createPortal(
@@ -279,38 +323,91 @@ export function Menu({
           {item.group && item.group !== items[index - 1]?.group && (
             <div className="px-2.5 pb-0.5 pt-1.5 text-[10px] text-faint">{item.group}</div>
           )}
-          <button
-            type="button"
-            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
-            aria-checked={item.checked}
-            disabled={item.disabled}
-            onClick={() => {
-              onClose();
-              item.onSelect();
-            }}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] disabled:opacity-40 ${
-              item.danger ? "text-danger hover:bg-danger/[0.06]" : "text-ink hover:bg-panel-strong"
-            }`}
-          >
-            {item.icon}
-            {item.meta === undefined ? (
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            ) : (
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{item.label}</span>
-                <span className="block truncate text-[10px] text-faint">{item.meta}</span>
-              </span>
-            )}
-            {item.hint && (
-              <span
-                className="max-w-[42%] shrink-0 truncate pl-2 font-mono text-[10px] text-faint"
-                title={typeof item.hint === "string" ? item.hint : undefined}
+          <div className="relative">
+            <button
+              type="button"
+              role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={item.checked}
+              aria-expanded={item.detail === undefined ? undefined : Boolean(item.expanded)}
+              disabled={item.disabled}
+              onClick={() => {
+                // `keepOpen` 的项就地展开详情：关掉菜单再点开就看不到刚才那条了。
+                if (!item.keepOpen) onClose();
+                item.onSelect();
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] disabled:opacity-40 ${
+                // 行尾有按钮时给主按钮留位置；确认态那颗更宽（图标 + 两三个字）。
+                item.trailing ? (confirming === item.id ? "pr-[86px]" : "pr-7") : ""
+              } ${
+                item.danger ? "text-danger hover:bg-danger/[0.06]" : "text-ink hover:bg-panel-strong"
+              }`}
+            >
+              {item.icon}
+              {item.meta === undefined ? (
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              ) : (
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{item.label}</span>
+                  <span className="block truncate text-[10px] text-faint">{item.meta}</span>
+                </span>
+              )}
+              {item.hint && (
+                <span
+                  className="max-w-[42%] shrink-0 truncate pl-2 font-mono text-[10px] text-faint"
+                  title={typeof item.hint === "string" ? item.hint : undefined}
+                >
+                  {item.hint}
+                </span>
+              )}
+              {item.checked && <IconCheck size={13} className="shrink-0 text-brand" />}
+              {/* 方向箭头是「这一行能展开」的唯一可见提示。 */}
+              {item.detail !== undefined && (
+                <IconChevronRight
+                  size={12}
+                  className={`shrink-0 text-faint transition-transform ${item.expanded ? "rotate-90" : ""}`}
+                />
+              )}
+            </button>
+            {item.trailing && (
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={confirming === item.id ? item.trailing.confirmLabel : item.trailing.label}
+                title={confirming === item.id ? item.trailing.confirmLabel : item.trailing.label}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  // 带二次确认的：第一下只换成确认按钮，第二下才执行。
+                  if (item.trailing?.confirmLabel && confirming !== item.id) {
+                    setConfirming(item.id);
+                    return;
+                  }
+                  setConfirming(null);
+                  item.trailing?.onSelect();
+                }}
+                className={
+                  confirming === item.id
+                    ? "absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-md bg-danger px-1.5 py-1 text-[10.5px] font-medium text-white hover:brightness-95"
+                    : "absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-faint hover:bg-black/5 hover:text-ink"
+                }
               >
-                {item.hint}
-              </span>
+                {confirming === item.id ? (
+                  <>
+                    <IconStop size={11} />
+                    {item.trailing.confirmLabel}
+                  </>
+                ) : (
+                  item.trailing.icon
+                )}
+              </button>
             )}
-            {item.checked && <IconCheck size={13} className="shrink-0 text-brand" />}
-          </button>
+          </div>
+          {/* 详情块不在 `relative` 那一层里：行尾按钮是 absolute top-1/2 定位的，
+              塞进同一个相对容器会让它掉到展开块的正中间。 */}
+          {item.detail !== undefined && item.expanded && (
+            <div className="mb-1 rounded-lg bg-panel-strong/60 px-2.5 py-2 text-[10.5px] leading-relaxed text-ink-2">
+              {item.detail}
+            </div>
+          )}
         </Fragment>
       ))}
     </div>,

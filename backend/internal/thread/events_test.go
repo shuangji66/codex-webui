@@ -352,3 +352,94 @@ func TestReasoningDeltaCarriesIndex(t *testing.T) {
 		t.Fatalf("未带 contentIndex 的通知不应补字段，实际 %#v", last)
 	}
 }
+
+// 子代理的审批请求归父 thread 挂起：params.threadId 是子代理自己的 id，
+// 不能拿它跟父 thread 的 id 比（比了会被当成「不是本 thread 的」丢掉）。
+func TestHandleChildRequestAdoptsSubagentApproval(t *testing.T) {
+	em := &fakeEmitter{}
+	parent := New("parent-1", &fakeSender{}, em)
+
+	ok := parent.HandleChildRequest(
+		json.RawMessage(`7`),
+		"item/commandExecution/requestApproval",
+		json.RawMessage(`{"threadId":"child-1","turnId":"turn-c","itemId":"i-1","command":"rm -rf x"}`),
+		"child-1",
+	)
+	if !ok {
+		t.Fatal("子代理的审批应被父 thread 接住")
+	}
+	pend := parent.Pending()
+	if len(pend) != 1 {
+		t.Fatalf("应有 1 条挂起审批，实际 %d", len(pend))
+	}
+	if !pend[0].FromSubagent || pend[0].AgentThreadID != "child-1" {
+		t.Fatalf("应标记来自子代理: %+v", pend[0])
+	}
+	if pend[0].TurnID != "turn-c" || pend[0].ItemID != "i-1" {
+		t.Fatalf("定位字段应保留: %+v", pend[0])
+	}
+	// 事件照常广播（前端在父会话里画这张卡）。
+	kinds := em.kinds()
+	if len(kinds) != 1 || kinds[0] != KindApproval {
+		t.Fatalf("应广播一条 approval/request: %v", kinds)
+	}
+
+	// 父 thread 自己的请求不能带 fromSubagent。
+	ok = parent.HandleRequest(
+		json.RawMessage(`8`),
+		"item/commandExecution/requestApproval",
+		json.RawMessage(`{"threadId":"parent-1","turnId":"turn-p","itemId":"i-2","command":"ls"}`),
+	)
+	if !ok {
+		t.Fatal("父 thread 自己的审批应被接住")
+	}
+	for _, p := range parent.Pending() {
+		if string(p.RequestID) == "8" && p.FromSubagent {
+			t.Fatalf("父 thread 自己的审批不该标 fromSubagent: %+v", p)
+		}
+	}
+
+	// 别的 thread 的请求仍然不认（防串会话）。
+	if parent.HandleRequest(
+		json.RawMessage(`9`),
+		"item/commandExecution/requestApproval",
+		json.RawMessage(`{"threadId":"other","turnId":"t","itemId":"i"}`),
+	) {
+		t.Fatal("别的 thread 的请求不该被接住")
+	}
+}
+
+// item 里带的子代理 thread id 要能被 hook 看到（manager 靠它登记归属）。
+func TestSubagentThreadIDsFromItems(t *testing.T) {
+	em := &fakeEmitter{}
+	th := New("parent-1", &fakeSender{}, em)
+	seen := map[string]int{}
+	th.SetSubagentHook(func(childID string) { seen[childID]++ })
+
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"parent-1","turnId":"turn1","startedAtMs":1000,
+		"item":{"id":"i1","type":"collabAgentToolCall","tool":"spawnAgent",
+			"senderThreadId":"parent-1","receiverThreadIds":["child-1","child-2"],
+			"status":"inProgress","agentsStates":{}}
+	}`))
+	if seen["child-1"] != 1 || seen["child-2"] != 1 {
+		t.Fatalf("spawnAgent 的 receiverThreadIds 应逐个回调: %v", seen)
+	}
+
+	th.HandleNotification("item/completed", json.RawMessage(`{
+		"threadId":"parent-1","turnId":"turn1","completedAtMs":2000,
+		"item":{"id":"i2","type":"subAgentActivity","kind":"completed",
+			"agentPath":"/root/child","agentThreadId":"child-3"}
+	}`))
+	if seen["child-3"] != 1 {
+		t.Fatalf("subAgentActivity 的 agentThreadId 应回调: %v", seen)
+	}
+
+	// 其它 item 不该触发回调。
+	th.HandleNotification("item/started", json.RawMessage(`{
+		"threadId":"parent-1","turnId":"turn1","item":{"id":"i3","type":"agentMessage","text":"x"}
+	}`))
+	if len(seen) != 3 {
+		t.Fatalf("只有两个子代理相关 item 该触发回调: %v", seen)
+	}
+}

@@ -270,6 +270,28 @@ frontend/
     - **OAuth 授权后已加载的 thread 仍停在 `authenticationRequired`**（凭据是连接时读的），
       收尾时调 `config/mcpServer/reload` 让它按新凭据重连。
     - 回归测试：`gateway/mcp_api_test.go`、`frontend/src/lib/mcpForm.test.ts`。
+26. **子代理的审批必须由父 thread 接管**：子代理在 codex 里就是一个 thread（`parentThreadId`），
+    前端只订阅顶层会话，**子代理 thread 从不订阅**。它发来的审批请求带着**自己的** threadId，
+    `manager.OnRequest` 若按 `m.threads[tid]` 找不到就回 `-32601` —— 审批被直接拒掉、codex 干等。
+    - `manager.subagents`（子代理 threadId → 父 threadId）是这张归属表，`ensureThread` 给每个
+      thread 装 `SetSubagentHook`，在 `item/started|completed` 的 `collabAgentToolCall.receiverThreadIds`
+      与 `subAgentActivity.agentThreadId` 里发现子代理 id 时登记（`thread.Item.SubagentThreadIDs`）；
+    - `OnRequest` 找不到 th 时回落到父 thread 的 `HandleChildRequest`（**不能**走 `HandleRequest`：
+      后者按 `params.threadId` 校验归属，那是子代理自己的 id，永远对不上父 thread）；
+    - `PendingApproval.FromSubagent` / `AgentThreadID` 标来源，前端审批卡显示「来自子代理」；
+    - 子代理的 `serverRequest/resolved` 通知也要转给父 thread，否则那张审批卡一直留在界面上；
+    - 回归测试：`thread/events_test.go`（`TestHandleChildRequestAdoptsSubagentApproval`）、
+      `manager/manager_test.go`（`TestOnRequestRoutesSubagentApprovalToParent`）。
+27. **后台终端（unified exec 会话）走三个实验性方法**：`thread/backgroundTerminals/list|terminate|clean`
+    （`gateway/background_terminals.go` → `/api/thread/{id}/background[/terminate|/clean]`）。
+    - 必须 `capabilities.experimentalApi: true`（已开），否则报 `requires experimentalApi capability`；
+    - 每条 `ThreadBackgroundTerminal` 都带 `processId`（`write_stdin` 的会话 id），所以「终止」
+      永远有目标，不需要 ccweb 那套「taskId 为空就不给按钮」；
+    - **没有推送通知**：前端只能打开菜单时轮询（`BackgroundTerminalsButton` 2.5s）；
+    - `commandExecution` item 的 `processId` / `source`（`unifiedExecStartup|unifiedExecInteraction`）
+      是判断「这条命令已转入后台」的依据，`items.ts` 的 `commandView` 读它；
+    - `item/commandExecution/terminalInteraction`（模型 `write_stdin` 写了什么）前端在
+      `threadState.ts` 记进 `raw.terminalInputs`，命令卡里显示。
 
 ## 4. 飞牛与双通道约定
 

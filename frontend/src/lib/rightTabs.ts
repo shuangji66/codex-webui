@@ -8,7 +8,7 @@
 //   - 终端按 terminalId 重新附着（刷新后按它重连并恢复服务端重放的输出）；
 //   - localStorage 里的东西不可信：kind / id 一律按 kind 重建，数量夹在合法区间。
 
-export type RightTabKind = "files" | "git" | "terminal";
+export type RightTabKind = "files" | "git" | "terminal" | "subagent";
 
 export interface RightTab {
   id: string;
@@ -16,6 +16,8 @@ export interface RightTab {
   label: string;
   /** 终端标签绑定的服务端终端 id（缺省 = 新建终端）。 */
   terminalId?: string;
+  /** 子代理标签对应的子代理 thread id（codex 的子代理就是一个 thread）。 */
+  agentThreadId?: string;
 }
 
 export interface RightTabsState {
@@ -29,12 +31,13 @@ const STORAGE_PREFIX = "codexwebui-right-tabs:";
 /** 一个页面最多开几个终端标签（单页面自己的上限，与后端槽位 32 不是同一个数）。 */
 export const MAX_TERMINALS = 8;
 const MAX_TABS = 24;
-const KINDS: readonly RightTabKind[] = ["files", "git", "terminal"];
+const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent"];
 const TERM_ID = /^term-(\d{1,4})$/;
 const KIND_LABEL: Record<RightTabKind, string> = {
   files: "文件",
   git: "Git",
   terminal: "bash",
+  subagent: "子代理",
 };
 
 const isKind = (value: unknown): value is RightTabKind =>
@@ -56,6 +59,18 @@ function parseTab(raw: unknown): RightTab | null {
       kind: "terminal",
       label: text(v.label, 40) || "bash",
       ...(valid ? { terminalId: valid } : {}),
+    };
+  }
+  if (v.kind === "subagent") {
+    // 子代理标签按 agentThreadId 重建 id：存档里那份 id 不可信，但 agentThreadId
+    // 是定位这个子代理的唯一依据，缺了就没法复原（整条丢掉）。
+    const agent = text(v.agentThreadId, 128);
+    if (!/^[\w-]{1,128}$/.test(agent)) return null;
+    return {
+      id: `sub-${agent}`,
+      kind: "subagent",
+      label: text(v.label, 60) || KIND_LABEL.subagent,
+      agentThreadId: agent,
     };
   }
   // 固定标签的 id 由 kind 决定（存档里那份不可信）；标题按当前语言重算。

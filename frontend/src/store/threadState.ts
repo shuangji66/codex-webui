@@ -155,6 +155,26 @@ export function applyEvent(state: ThreadState, kind: string, data: unknown): Thr
       return { snapshot: snap, pending: state.pending };
     }
 
+    case "item/commandExecution/terminalInteraction": {
+      // 模型往一个后台命令的 stdin 写了东西（write_stdin）。
+      // 记到 item.raw.terminalInputs 里，卡片据此显示「→ 写入 stdin: …」。
+      // 后端 default 分支原样透传该通知，data 就是 params。
+      if (!state.snapshot) return state;
+      const itemId = d.itemId as string;
+      const stdin = (d.stdin as string) || "";
+      if (!itemId) return state;
+      const snap = structuredClone(state.snapshot);
+      const found = findItem(snap.turns, itemId);
+      if (found) {
+        const list = Array.isArray(found.raw.terminalInputs)
+          ? (found.raw.terminalInputs as unknown[])
+          : [];
+        list.push(stdin);
+        found.raw.terminalInputs = list;
+      }
+      return { snapshot: snap, pending: state.pending };
+    }
+
     case "approval/request": {
       const pa = data as PendingApproval;
       if (!pa?.requestId) return state;

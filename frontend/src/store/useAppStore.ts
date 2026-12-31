@@ -72,6 +72,14 @@ export interface AppState {
   // 视图
   view: FeatureView;
   rightOpen: boolean;
+  /**
+   * 「在右侧栏打开这个子代理的对话」的请求（对齐 ccweb 的 subagentView）。
+   *
+   * 不直接调 `openSubagentTab` 发事件：右侧栏收起 / 在功能页时整棵 RightSidebar
+   * 是不挂载的，事件发出去就丢了。这里落一份带 nonce 的请求，RightSidebar 挂载后
+   * 读它执行一次并清掉。
+   */
+  subagentView: { threadId: string; label?: string; nonce: number } | null;
   // 连接与运行状态
   wsConnected: boolean;
   busy: boolean; // 发送请求在途（HTTP 未回）
@@ -113,6 +121,10 @@ export interface AppState {
   renameWorkspace: (path: string, name: string) => Promise<void>;
   setView: (v: FeatureView) => void;
   toggleRight: (open?: boolean) => void;
+  /** 请求在右侧栏打开一个子代理对话（右侧栏收着会自动展开）。 */
+  showSubagent: (threadId: string, label?: string) => void;
+  /** RightSidebar 处理完 subagentView 后调（清掉请求）。 */
+  clearSubagentView: () => void;
   loadModels: (provider?: string) => Promise<void>;
   loadProviders: () => Promise<void>;
   clearError: () => void;
@@ -193,6 +205,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   providers: null,
   view: "chat",
   rightOpen: false,
+  subagentView: null,
   wsConnected: false,
   busy: false,
   errorBanner: null,
@@ -641,6 +654,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setView: (v) => set({ view: v }),
+
+  showSubagent: (threadId, label) => {
+    if (!threadId) return;
+    // 每次请求都换一个 nonce：同一个子代理被点两次也要能触发右侧栏切过去。
+    set((s) => ({
+      subagentView: { threadId, label, nonce: (s.subagentView?.nonce ?? 0) + 1 },
+      // 右栏收着 / 停在功能页时，用户点了「查看对话」就该直接看到它。
+      rightOpen: true,
+      view: "chat",
+    }));
+  },
+
+  clearSubagentView: () => set({ subagentView: null }),
   toggleRight: (open) => set((s) => ({ rightOpen: open ?? !s.rightOpen })),
 
   loadModels: async (provider?: string) => {

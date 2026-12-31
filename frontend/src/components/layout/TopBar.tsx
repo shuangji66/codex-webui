@@ -1,5 +1,8 @@
+import { useMemo } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { IconClose, IconPanel } from "../common/Icons";
+import { BackgroundTerminalsButton } from "./BackgroundTerminalsButton";
+import { SubagentButton } from "./SubagentButton";
 
 // TopBar 对齐 ccweb：56px 高、bg-canvas（与主区同色，只画底边线）、左侧标题、右侧图标按钮。
 //
@@ -16,6 +19,7 @@ import { IconClose, IconPanel } from "../common/Icons";
 export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => void }) {
   const activeId = useAppStore((s) => s.activeConversationId);
   const conversations = useAppStore((s) => s.conversations);
+  const byThread = useAppStore((s) => s.byThread);
   const rightOpen = useAppStore((s) => s.rightOpen);
   const toggleRight = useAppStore((s) => s.toggleRight);
   const view = useAppStore((s) => s.view);
@@ -23,6 +27,12 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
 
   const conv = conversations.find((c) => c.id === activeId) || null;
   const feature = view !== "chat";
+  const threadId = conv?.threadId ?? null;
+  // 当前会话的全部 item：子智能体入口从消息流里收集（不需要额外接口）。
+  const items = useMemo(
+    () => (threadId ? (byThread[threadId]?.snapshot?.turns ?? []).flatMap((t) => t.items) : []),
+    [threadId, byThread],
+  );
 
   const title =
     view !== "chat"
@@ -48,6 +58,9 @@ export function TopBar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
       </div>
 
       <div className="flex items-center gap-1">
+        {/* 子智能体 / 后台命令两个入口只在对话页显示（功能页没有会话上下文）。 */}
+        {!feature && <SubagentButton items={items} />}
+        {!feature && <BackgroundTerminalsButton threadId={threadId} />}
         {feature ? (
           <button
             type="button"

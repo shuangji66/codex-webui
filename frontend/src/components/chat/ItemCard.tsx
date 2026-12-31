@@ -19,6 +19,8 @@ import {
 } from "../../lib/items";
 import { Markdown } from "./Markdown";
 import { ThinkingBlock } from "./ThinkingBlock";
+import { useAppStore } from "../../store/useAppStore";
+import { formatElapsed } from "../../lib/backgroundTerminals";
 
 // ItemCard 按 ThreadItem.type 分派渲染。
 //
@@ -179,6 +181,11 @@ function statusBadge(status: string, exitCode?: number): { text: string; cls: st
  * 命令卡片。
  *
  * 紧凑档（`dense`）：一行「$ 命令 + 状态」，点开才看输出；详细档：卡片铺开、默认展开。
+ *
+ * 后台会话（unified exec）：codex 的命令超时后会转入后台，item 上带 `processId`
+ * 与 `source=unifiedExecStartup|unifiedExecInteraction`。这类命令还在跑时不是
+ * 「卡住了」，而是「转入后台了」——给一个「后台」徽章把这件事说出来，别让人以为
+ * 一直挂在那里。
  */
 function CommandCard({
   item,
@@ -193,6 +200,11 @@ function CommandCard({
   const v = commandView(item);
   const badge = statusBadge(v.status, v.exitCode);
   const out = v.output || streamOutput || "";
+  const background = Boolean(v.processId) || v.source.startsWith("unifiedExec");
+  const elapsed = v.durationMs !== undefined ? formatElapsed(v.durationMs) : "";
+  const inputs = Array.isArray(item.raw.terminalInputs)
+    ? (item.raw.terminalInputs as unknown[]).map((x) => String(x))
+    : undefined;
 
   if (dense) {
     return (
@@ -205,11 +217,20 @@ function CommandCard({
         >
           <span className="shrink-0 text-faint">$</span>
           <code className="mono min-w-0 flex-1 truncate text-ink-2">{v.command}</code>
+          {background && (
+            <span
+              className="shrink-0 rounded bg-brand-soft px-1 text-[10px] text-brand"
+              title={`后台会话（processId ${v.processId || "未知"}）`}
+            >
+              后台
+            </span>
+          )}
+          {elapsed && <span className="shrink-0 text-[10.5px] text-faint">{elapsed}</span>}
           <span className={`shrink-0 text-[11px] ${badge.cls}`}>{badge.text}</span>
         </button>
         {open && (
           <div className="px-2 pb-1.5 pt-1">
-            <CommandOutput cwd={v.cwd} out={out} />
+            <CommandOutput cwd={v.cwd} out={out} inputs={inputs} />
           </div>
         )}
       </div>
@@ -226,25 +247,49 @@ function CommandCard({
         <div className="min-w-0 flex items-center gap-2">
           <span className="text-xs text-muted shrink-0">$</span>
           <code className="mono text-xs text-ink truncate">{v.command}</code>
+          {background && (
+            <span
+              className="shrink-0 rounded bg-brand-soft px-1 text-[10px] text-brand"
+              title={`后台会话（processId ${v.processId || "未知"}）`}
+            >
+              后台
+            </span>
+          )}
         </div>
-        <div className={`text-xs shrink-0 ${badge.cls}`}>{badge.text}</div>
+        <div className={`text-xs shrink-0 ${badge.cls}`}>
+          {elapsed && <span className="mr-2 text-faint">{elapsed}</span>}
+          {badge.text}
+        </div>
       </button>
-      {open && (out || v.cwd) && (
+      {open && (out || v.cwd || (inputs && inputs.length > 0)) && (
         <div className="border-t border-line px-3 py-2 bg-panel-strong/50">
-          <CommandOutput cwd={v.cwd} out={out} />
+          <CommandOutput cwd={v.cwd} out={out} inputs={inputs} />
         </div>
       )}
     </div>
   );
 }
 
-function CommandOutput({ cwd, out }: { cwd: string; out: string }) {
+function CommandOutput({ cwd, out, inputs }: { cwd: string; out: string; inputs?: string[] }) {
   return (
     <>
       {cwd && <div className="text-[11px] text-faint mb-1 mono">{cwd}</div>}
       <pre className="mono text-xs text-ink-2 whitespace-pre-wrap break-all max-h-72 overflow-y-auto m-0">
         {out || "(暂无输出)"}
       </pre>
+      {inputs && inputs.length > 0 && (
+        <div className="mt-1.5 border-t border-line pt-1.5">
+          <div className="mb-0.5 text-[10.5px] text-faint">模型写入的 stdin（write_stdin）</div>
+          {inputs.map((s, i) => (
+            <pre
+              key={i}
+              className="mono m-0 whitespace-pre-wrap break-all text-[11px] text-ink-2"
+            >
+              → {JSON.stringify(s)}
+            </pre>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -367,15 +412,45 @@ const COLLAB_LABELS: Record<string, string> = {
   listAgents: "列出子代理",
 };
 
+/** CollabAgentStatus（子代理状态机）→ 中文标签 + 颜色。 */
+const AGENT_STATUS: Record<string, { text: string; cls: string }> = {
+  pendingInit: { text: "准备中", cls: "text-muted" },
+  running: { text: "运行中", cls: "text-brand" },
+  completed: { text: "已完成", cls: "text-ok" },
+  interrupted: { text: "已中断", cls: "text-warn" },
+  errored: { text: "出错", cls: "text-danger" },
+  shutdown: { text: "已关闭", cls: "text-muted" },
+  notFound: { text: "找不到", cls: "text-danger" },
+};
+
+function agentStatusLabel(status: string): { text: string; cls: string } {
+  return AGENT_STATUS[status] ?? { text: status || "未知", cls: "text-muted" };
+}
+
+/** 子代理 thread 的短 id（UUID 太长，列表里只取前 8 位）。 */
+function shortID(id: string): string {
+  return id ? `${id.slice(0, 8)}…` : "";
+}
+
 function CollabCard({ item }: { item: Item }) {
   const v = collabView(item);
+  const showSubagent = useAppStore((s) => s.showSubagent);
   const label = COLLAB_LABELS[v.tool] || v.tool;
   const st = statusBadge(v.status);
+  // 点一下打开子代理的对话（右侧栏 subagent 标签）。只有一个接收方时才可点——
+  // 多个子代理时不知道该开哪个，交给下面每个子代理行自己的入口。
+  const single = v.receiverThreadIds.length === 1 ? v.receiverThreadIds[0] : "";
+  const openOne = () => {
+    if (single) showSubagent(single, v.prompt ? v.prompt.split("\n")[0].slice(0, 40) : label);
+  };
   return (
     <div className="my-2 rounded-xl border border-line bg-panel px-3 py-2.5">
       <div className="flex items-center justify-between text-xs">
         <span className="font-medium text-ink">
           [子代理] {label} {v.model && <span className="text-muted font-normal">({v.model})</span>}
+          {v.reasoningEffort && (
+            <span className="text-muted font-normal"> · {v.reasoningEffort}</span>
+          )}
         </span>
         <span className={st.cls}>{st.text}</span>
       </div>
@@ -386,14 +461,50 @@ function CollabCard({ item }: { item: Item }) {
       )}
       {v.agents.length > 0 && (
         <div className="mt-2 space-y-1">
-          {v.agents.map((a) => (
-            <div key={a.threadId} className="text-[11px] text-muted flex items-center gap-2 flex-wrap">
-              <span className="mono text-ink-2">{a.threadId.slice(0, 8)}…</span>
-              <span className="px-1.5 rounded bg-panel-strong text-ink">{a.status}</span>
-              {a.message && <span className="truncate max-w-full">{a.message}</span>}
-            </div>
+          {v.agents.map((a) => {
+            const as = agentStatusLabel(a.status);
+            return (
+              <div key={a.threadId} className="text-[11px] text-muted flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => showSubagent(a.threadId, a.message || label)}
+                  title="打开子代理对话"
+                  className="mono text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
+                >
+                  {shortID(a.threadId)}
+                </button>
+                <span className={`px-1.5 rounded bg-panel-strong ${as.cls}`}>{as.text}</span>
+                {a.message && <span className="truncate max-w-full">{a.message}</span>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {/* 没有 agentsStates（例如 spawn 刚发出、状态还没回来）时，用 receiverThreadIds
+          给一个入口：子代理已经存在了，只是状态未知。 */}
+      {v.agents.length === 0 && v.receiverThreadIds.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {v.receiverThreadIds.map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => showSubagent(id, label)}
+              title="打开子代理对话"
+              className="mono text-[11px] text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
+            >
+              {shortID(id)}
+            </button>
           ))}
         </div>
+      )}
+      {v.agents.length === 1 && single && (
+        <button
+          type="button"
+          onClick={openOne}
+          className="mt-2 text-[11px] text-brand hover:underline"
+        >
+          查看子代理对话 →
+        </button>
       )}
     </div>
   );
@@ -401,6 +512,7 @@ function CollabCard({ item }: { item: Item }) {
 
 function SubAgentActivityCard({ item }: { item: Item }) {
   const v = subAgentActivityView(item);
+  const showSubagent = useAppStore((s) => s.showSubagent);
   const labelMap: Record<string, string> = {
     started: "子代理已启动",
     interacted: "与子代理交互",
@@ -408,10 +520,22 @@ function SubAgentActivityCard({ item }: { item: Item }) {
     completed: "子代理已完成",
   };
   return (
-    <div className="my-1 text-xs text-muted flex items-center gap-2">
+    <div className="my-1 text-xs text-muted flex items-center gap-2 flex-wrap">
       <span>└</span>
       <span>{labelMap[v.kind] || v.kind}</span>
-      {v.agentPath && <span className="mono text-ink-2">{v.agentPath}</span>}
+      {v.agentThreadId ? (
+        <button
+          type="button"
+          onClick={() => showSubagent(v.agentThreadId, v.agentPath || "子代理")}
+          title="打开子代理对话"
+          className="mono text-ink-2 underline decoration-dotted underline-offset-2 hover:text-brand"
+        >
+          {shortID(v.agentThreadId)}
+        </button>
+      ) : (
+        v.agentPath && <span className="mono text-ink-2">{v.agentPath}</span>
+      )}
+      {v.model && <span className="text-faint">{v.model}</span>}
     </div>
   );
 }

@@ -89,7 +89,17 @@ export function ApprovalCard({
   return (
     <div className="my-3 rounded-xl border-2 border-brand bg-brand-soft/30 p-4">
       <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-semibold text-brand">{view.kindLabel}</span>
+        <span className="text-xs font-semibold text-brand">
+          {view.kindLabel}
+          {approval.fromSubagent && (
+            <span className="ml-2 font-normal text-muted">
+              来自子代理{" "}
+              <span className="mono">
+                {approval.agentThreadId ? `${approval.agentThreadId.slice(0, 8)}…` : ""}
+              </span>
+            </span>
+          )}
+        </span>
         {approval.turnId && (
           <span className="text-[11px] text-faint mono">turn {approval.turnId.slice(0, 8)}</span>
         )}

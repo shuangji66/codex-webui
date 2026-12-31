@@ -69,6 +69,10 @@ export interface PendingApproval {
   itemId?: string;
   approvalId?: string;
   receivedAtMs: number;
+  /** 这条审批来自子代理 thread（父会话接管展示）。 */
+  fromSubagent?: boolean;
+  /** 发起审批的子代理 thread id（fromSubagent 为 true 时有值）。 */
+  agentThreadId?: string;
 }
 
 export interface TokenUsage {

@@ -113,3 +113,36 @@ func (it Item) IsTerminal() bool {
 		return true
 	}
 }
+
+// SubagentThreadIDs 返回这个 item 提到的子代理 thread id。
+//
+// 两个来源（都是协议直出的，不用猜）：
+//   - `collabAgentToolCall.receiverThreadIds[]`：spawnAgent 时就带上了新子代理的 id；
+//   - `subAgentActivity.agentThreadId`：子代理活动通知里也带一份。
+//
+// manager 用它在父 thread 上登记子代理 thread：子代理不单独订阅，但它的审批请求
+// 得有人接（否则 codex 只能收到 -32601，审批直接被拒）。
+func (it Item) SubagentThreadIDs() []string {
+	var out []string
+	switch it.Type {
+	case ItemCollabAgentCall:
+		var v struct {
+			ReceiverThreadIDs []string `json:"receiverThreadIds"`
+		}
+		if json.Unmarshal(it.Raw, &v) == nil {
+			for _, id := range v.ReceiverThreadIDs {
+				if id != "" {
+					out = append(out, id)
+				}
+			}
+		}
+	case ItemSubAgentActivity:
+		var v struct {
+			AgentThreadID string `json:"agentThreadId"`
+		}
+		if json.Unmarshal(it.Raw, &v) == nil && v.AgentThreadID != "" {
+			out = append(out, v.AgentThreadID)
+		}
+	}
+	return out
+}

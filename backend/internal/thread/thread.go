@@ -57,6 +57,11 @@ type PendingApproval struct {
 	ApprovalID string `json:"approvalId,omitempty"`
 	// ReceivedAtMs 是收到请求的时间。
 	ReceivedAtMs int64 `json:"receivedAtMs"`
+	// FromSubagent 为 true 表示这条审批来自子代理 thread，被父 thread 接管展示
+	// （子代理 thread 不单独订阅，它的通知与审批都归到父 thread 上）。
+	// AgentThreadID 是发来请求的那个子代理 thread id。
+	FromSubagent  bool   `json:"fromSubagent,omitempty"`
+	AgentThreadID string `json:"agentThreadId,omitempty"`
 }
 
 // Thread 是单个 thread 的运行时状态。
@@ -99,6 +104,17 @@ type Thread struct {
 
 	// lastActive 是最近一次活动时间（空闲回收用）。
 	lastActive time.Time
+
+	// onSubagent 在 item 里发现子代理 thread id 时被调（manager 注入，用于把子代理
+	// thread 登记进池子好接住它后续的审批请求）。nil = 不关心。
+	onSubagent func(childID string)
+}
+
+// SetSubagentHook 注册「发现子代理 thread」的回调。
+func (t *Thread) SetSubagentHook(fn func(childID string)) {
+	t.mu.Lock()
+	t.onSubagent = fn
+	t.mu.Unlock()
 }
 
 // ThreadMeta 是 thread 的元数据。

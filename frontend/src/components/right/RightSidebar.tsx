@@ -42,11 +42,13 @@ import {
   IconGitBranch,
   IconPlus,
   IconSettings,
+  IconSpark,
   IconTerminal,
 } from "../common/Icons";
 import { FilesPanel } from "./FilesPanel";
 import { GitPanel } from "./GitPanel";
 import { RightSidebarSettings } from "./RightSidebarSettings";
+import { SubagentPanel } from "./SubagentPanel";
 
 const TerminalView = lazy(() => import("./TerminalView"));
 
@@ -59,6 +61,7 @@ const KIND_LABEL: Record<RightTabKind, string> = {
   files: "文件",
   git: "Git",
   terminal: "bash",
+  subagent: "子代理",
 };
 
 function defaultTab(kind: RightTabKind): RightTab {
@@ -239,7 +242,40 @@ export function RightSidebar() {
     setSettingsOpen(false);
   }, [scope]);
 
-  // 作用域生命周期事件（store 发、这里收）：新对话落地 / 删除对话。
+  // 打开子代理对话的请求（store 里的 subagentView，对齐 ccweb 的同名机制）：
+  // 消息卡片 / 页头的子智能体菜单点一下会写它，这里消费一次后清掉。
+  // 走 store 而不是事件：右栏收起时整棵 RightSidebar 不挂载，事件发出去就丢了。
+  const subagentView = useAppStore((s) => s.subagentView);
+  const clearSubagentView = useAppStore((s) => s.clearSubagentView);
+  const handledSubagent = useRef(0);
+  useEffect(() => {
+    if (!subagentView || subagentView.nonce === handledSubagent.current) return;
+    // 作用域 / 它的面还没就绪（cwd 未知或 hydrate 尚未跑）：先留着请求，等下一次渲染再消费。
+    if (!scope || !surfaces[scope]) return;
+    handledSubagent.current = subagentView.nonce;
+    const id = `sub-${subagentView.threadId}`;
+    const tab: RightTab = {
+      id,
+      kind: "subagent",
+      label: subagentView.label || "子代理",
+      agentThreadId: subagentView.threadId,
+    };
+    setSurfaces((prev) => {
+      const surface = prev[scope];
+      if (!surface) return prev;
+      return {
+        ...prev,
+        [scope]: {
+          ...surface,
+          tabs: surface.tabs.some((t) => t.id === id) ? surface.tabs : [...surface.tabs, tab],
+          activeId: id,
+        },
+      };
+    });
+    clearSubagentView();
+  }, [subagentView, scope, surfaces, clearSubagentView]);
+
+  // 作用域生命周期事件（store 发、这里收）：新对话落地 / 删除对话 / 打开子代理标签。
   useEffect(() => {
     return subscribeRightTabsScope((event) => {
       if (event.kind === "drop") {
@@ -649,6 +685,7 @@ export function RightSidebar() {
                     {tab.kind === "files" && <IconFileText size={12} className="shrink-0" />}
                     {tab.kind === "git" && <IconGitBranch size={12} className="shrink-0" />}
                     {tab.kind === "terminal" && <IconTerminal size={12} className="shrink-0" />}
+                    {tab.kind === "subagent" && <IconSpark size={12} className="shrink-0" />}
                     <span className="truncate">{tab.label}</span>
                   </button>
                   <button
@@ -721,6 +758,9 @@ export function RightSidebar() {
                         <div key={tab.id} className={`absolute inset-0 ${on ? "" : "hidden"}`}>
                           {tab.kind === "files" && <FilesPanel cwd={surface.cwd} active={on} />}
                           {tab.kind === "git" && <GitPanel cwd={surface.cwd} active={on} />}
+                          {tab.kind === "subagent" && tab.agentThreadId && (
+                            <SubagentPanel threadId={tab.agentThreadId} label={tab.label} />
+                          )}
                           {tab.kind === "terminal" && (
                             <Suspense
                               fallback={

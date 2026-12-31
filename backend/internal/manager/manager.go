@@ -68,7 +68,13 @@ type Manager struct {
 	threads     map[string]*thread.Thread
 	// lastResume 记录 thread 上次活跃时间（回收用）。
 	lastActive map[string]time.Time
-	closed     bool
+	// subagents 是子代理 thread → 父 thread 的映射。
+	//
+	// 子代理 thread 不单独订阅（前端只订阅顶层会话），但它的审批请求会带着自己的
+	// threadId 从同一条 stdio 连接发过来——不记这张表，manager 会按「没有对应 thread」
+	// 回 -32601，审批直接被拒（design.md §5 标为未验证的那条）。
+	subagents map[string]string
+	closed    bool
 
 	// globalNotif 接收**没有 threadId** 的通知（如 mcpServer/oauthLogin/completed、
 	// account/login/completed），由网关装配（见 SetGlobalNotification）。
@@ -90,6 +96,7 @@ func New(opts Options) *Manager {
 		opts:       opts,
 		threads:    make(map[string]*thread.Thread),
 		lastActive: make(map[string]time.Time),
+		subagents:  make(map[string]string),
 	}
 }
 
@@ -165,6 +172,7 @@ func (m *Manager) Close() error {
 	client := m.client
 	m.client = nil
 	m.threads = make(map[string]*thread.Thread)
+	m.subagents = make(map[string]string)
 	m.mu.Unlock()
 	if client != nil {
 		return client.Close()
@@ -211,6 +219,7 @@ func (m *Manager) Restart() error {
 	m.freshClient = nil
 	m.threads = make(map[string]*thread.Thread)
 	m.lastActive = make(map[string]time.Time)
+	m.subagents = make(map[string]string)
 	m.mu.Unlock()
 
 	if old != nil {
@@ -315,9 +324,15 @@ func (m *Manager) OnNotification(method string, params json.RawMessage) {
 	}
 	m.mu.Lock()
 	th := m.threads[tid]
+	parent := m.threads[m.subagents[tid]]
 	m.mu.Unlock()
 	if th == nil {
-		// 未订阅的 thread 的通知：忽略（订阅后靠 snapshot 补全）。
+		// 子代理 thread 的通知：只有「服务端自己解掉了挂起请求」这一条要管——
+		// 它的审批挂在父 thread 上，不转发的话那张卡片会一直留在界面上。
+		if parent != nil && method == "serverRequest/resolved" {
+			parent.HandleNotification(method, params)
+		}
+		// 其余未订阅的 thread 的通知：忽略（订阅后靠 snapshot 补全）。
 		return
 	}
 	th.HandleNotification(method, params)
@@ -329,9 +344,15 @@ func (m *Manager) OnRequest(id json.RawMessage, method string, params json.RawMe
 	if tid != "" {
 		m.mu.Lock()
 		th := m.threads[tid]
+		parentID := m.subagents[tid]
+		parent := m.threads[parentID]
 		client := m.client
 		m.mu.Unlock()
 		if th != nil && th.HandleRequest(id, method, params) {
+			return
+		}
+		// 子代理 thread 的请求：交给父 thread 挂起展示（前端只订阅顶层会话）。
+		if parent != nil && parent.HandleChildRequest(id, method, params, tid) {
 			return
 		}
 		if client != nil {
@@ -415,10 +436,29 @@ func (m *Manager) ensureThread(id string) *thread.Thread {
 	th := m.threads[id]
 	if th == nil {
 		th = thread.New(id, threadSender{m: m}, m.opts.Emitter)
+		// 在这个 thread 的 item 里发现子代理 thread id 时登记归属：
+		// 子代理的审批请求随后会带着自己的 threadId 过来，OnRequest 靠这张表转给父 thread。
+		parent := id
+		th.SetSubagentHook(func(childID string) { m.registerSubagent(parent, childID) })
 		m.threads[id] = th
 	}
 	m.lastActive[id] = time.Now()
 	return th
+}
+
+// registerSubagent 登记「子代理 thread → 父 thread」的归属关系。
+//
+// 子代理 thread 不订阅、不进 m.threads（它没有自己的前端会话），只记这张表：
+// OnRequest 靠它把子代理发来的审批请求转到父 thread 上挂起。
+// 同一个子代理 id 反复出现（item/started 与 item/completed 各带一次）是常态，
+// 幂等即可。
+func (m *Manager) registerSubagent(parentID, childID string) {
+	if parentID == "" || childID == "" || parentID == childID {
+		return
+	}
+	m.mu.Lock()
+	m.subagents[childID] = parentID
+	m.mu.Unlock()
 }
 
 // forgetThread 把 thread 从池里删掉（unsubscribe 后调）。
@@ -427,6 +467,13 @@ func (m *Manager) forgetThread(id string) {
 	defer m.mu.Unlock()
 	delete(m.threads, id)
 	delete(m.lastActive, id)
+	// 它名下的子代理归属一起清掉（父 thread 不在了，留着会指向空对象）。
+	for child, parent := range m.subagents {
+		if parent == id {
+			delete(m.subagents, child)
+		}
+	}
+	delete(m.subagents, id)
 }
 
 // LoadedIDs 返回当前订阅（已加载）的 thread id 列表。

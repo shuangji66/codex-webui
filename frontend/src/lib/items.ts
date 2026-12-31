@@ -72,6 +72,10 @@ export interface CommandView {
   output: string;
   durationMs?: number;
   scriptPath?: string;
+  /** 底层 PTY 进程 id（unified exec 转入后台后可用 write_stdin 继续交互）。 */
+  processId?: string;
+  /** 命令来源：agent / userShell / unifiedExecStartup / unifiedExecInteraction。 */
+  source: string;
 }
 
 export function commandView(it: Item): CommandView {
@@ -83,6 +87,8 @@ export function commandView(it: Item): CommandView {
     output: str(it.raw.aggregatedOutput),
     durationMs: num(it.raw.durationMs),
     scriptPath: str(it.raw.scriptPath) || undefined,
+    processId: str(it.raw.processId) || undefined,
+    source: str(it.raw.source),
   };
 }
 
@@ -179,6 +185,7 @@ export interface CollabView {
   status: string;
   prompt: string;
   model: string;
+  reasoningEffort: string;
   senderThreadId: string;
   receiverThreadIds: string[];
   agents: Array<{ threadId: string; status: string; message: string }>;
@@ -200,6 +207,7 @@ export function collabView(it: Item): CollabView {
     status: str(it.raw.status) || "inProgress",
     prompt: str(it.raw.prompt),
     model: str(it.raw.model),
+    reasoningEffort: str(it.raw.reasoningEffort),
     senderThreadId: str(it.raw.senderThreadId),
     receiverThreadIds: strArr(it.raw.receiverThreadIds),
     agents,
@@ -207,11 +215,19 @@ export function collabView(it: Item): CollabView {
 }
 
 /** subAgentActivity 视图。 */
-export function subAgentActivityView(it: Item): { agentPath: string; agentThreadId: string; kind: string } {
+export function subAgentActivityView(it: Item): {
+  agentPath: string;
+  agentThreadId: string;
+  kind: string;
+  model: string;
+  reasoningEffort: string;
+} {
   return {
     agentPath: str(it.raw.agentPath),
     agentThreadId: str(it.raw.agentThreadId),
     kind: str(it.raw.kind),
+    model: str(it.raw.model),
+    reasoningEffort: str(it.raw.reasoningEffort),
   };
 }
 

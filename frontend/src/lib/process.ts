@@ -14,6 +14,7 @@
 // 分组只影响渲染：Item 本身、id、顺序、转录回放都不动。
 import type { Item, Turn } from "../transport/types";
 import {
+  collabView,
   commandView,
   fileChangeView,
   genericToolView,
@@ -22,6 +23,7 @@ import {
   reasoningText,
   sleepView,
   str,
+  subAgentActivityView,
   webSearchView,
 } from "./items";
 
@@ -145,6 +147,16 @@ export function itemSummary(it: Item): string {
     case "dynamicToolCall":
     case "functionCallOutput":
       return firstLine(genericToolView(it).title);
+    // 子代理：组头 / 行标题要一句人话摘要。以前走 default 读 raw.review → 空串，
+    // 简洁档组头只剩「正在协调子代理」四个字。
+    case "collabAgentToolCall": {
+      const v = collabView(it);
+      return firstLine(v.prompt || v.model || v.tool);
+    }
+    case "subAgentActivity": {
+      const v = subAgentActivityView(it);
+      return firstLine(v.agentPath || v.agentThreadId || v.kind);
+    }
     default:
       return firstLine(str(it.raw.review) || str(it.raw.revisedPrompt));
   }

@@ -465,6 +465,12 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		s.resumeThread(w, r, id)
 	case "turns":
 		s.listTurns(w, r, id)
+	case "background":
+		s.handleBackgroundTerminals(w, r, id, "")
+	case "background/terminate":
+		s.handleBackgroundTerminals(w, r, id, "terminate")
+	case "background/clean":
+		s.handleBackgroundTerminals(w, r, id, "clean")
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未知操作: " + action})
 	}
