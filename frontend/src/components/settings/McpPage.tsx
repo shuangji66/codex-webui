@@ -108,18 +108,18 @@ const inputClass =
   "w-full rounded-[10px] border border-line-strong bg-canvas px-2.5 py-1.5 text-[12px] text-ink outline-none placeholder:text-faint focus:border-brand/60";
 
 /** 内置服务的简单说明（卡片上不摊命令路径）。 */
-const WEB_MCP_NAME = "codexwebui-web";
-
-const BUILTIN_CARDS: Array<{ name: string; title: string; desc: string }> = [
+const BUILTIN_CARDS: Array<{ name: string; title: string; summary: string; desc: string }> = [
   {
     name: "codexwebui-browser",
     title: "内置浏览器（codexwebui-browser）",
-    desc: "让模型用真实浏览器（Playwright / Chromium）打开网页、点击翻页、填写表单、截图查看布局。搜索或网页抓取遇到动态页面（JS 渲染）时用它兜底；运行时未安装时去「设置 → 运行时」安装浏览器。",
+    summary: "浏览器工具",
+    desc: "让模型用真实浏览器打开页面：JS 渲染、点击翻页、表单交互、截图确认布局。运行时（Playwright 与 Chromium 内核）在「设置 → 运行时」里下载、更新与删除。",
   },
   {
     name: "codexwebui-office",
     title: "内置 Office（codexwebui-office）",
-    desc: "生成、读取、渲染、转换与重算 Office 文档（Word / Excel / PowerPoint）。引擎未安装时去「设置 → 运行时」安装 Office。",
+    summary: "Office 工具",
+    desc: "生成、读取、渲染、转换与重算 Office 文档（Word / Excel / PowerPoint）。Office 引擎与 Python 库在「设置 → 运行时」里下载、更新与删除。",
   },
 ];
 
@@ -444,26 +444,7 @@ export function McpPage() {
       );
     });
 
-  const userServers = servers.filter((srv) => !srv.builtin);
-  const builtinSrv = (name: string) => servers.find((srv) => srv.name === name);
-
-  // 内置折叠卡共用的探测结果摘要。
-  const probeResultLine = (name: string) => {
-    const res = probes[name];
-    if (!res) return null;
-    return (
-      <p className={`mt-2 flex items-start gap-1 text-[11px] ${res.ok ? "text-muted" : "text-danger"}`}>
-        {res.ok ? <IconCheck size={12} className="mt-0.5 shrink-0" /> : <IconAlert size={12} className="mt-0.5 shrink-0" />}
-        <span className="min-w-0 break-words">
-          {res.ok
-            ? `连接正常${res.tools && res.tools.length > 0 ? ` · ${res.tools.length} 个工具` : ""}`
-            : res.error || res.tools_error || "探测失败"}
-        </span>
-      </p>
-    );
-  };
-
-  const webSrv = builtinSrv(WEB_MCP_NAME);
+  const userServers = servers;
 
   return (
     <SettingsPage
@@ -516,54 +497,17 @@ export function McpPage() {
 
       {tab === "builtin" ? (
         <div className="space-y-3">
-          <div>
-            <SearchSettingsCard
-              enabled={webSrv ? webSrv.enabled : true}
-              busy={busy}
-              onToggleEnabled={(next) => void setEnabled(WEB_MCP_NAME, next)}
-            />
-          </div>
-          {BUILTIN_CARDS.map((card) => {
-            const srv = builtinSrv(card.name);
-            const on = srv ? srv.enabled : true;
-            return (
-              <Collapsible
-                key={card.name}
-                title={card.title}
-                summary={!on ? "已停用" : "已启用"}
-                tone="muted"
-                actions={
-                  <span onClick={(e) => e.stopPropagation()}>
-                    <Switch
-                      checked={on}
-                      disabled={busy}
-                      label={`启用 ${card.name}`}
-                      onChange={(next) => void setEnabled(card.name, next)}
-                    />
-                  </span>
-                }
-              >
-                <div className="space-y-2">
-                  <p className="text-[11.5px] leading-relaxed text-muted">{card.desc}</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy || !on || probing === card.name}
-                      onClick={() => void probe(card.name)}
-                    >
-                      <IconRefresh size={12} />
-                      {probing === card.name ? "探测中…" : "探测工具"}
-                    </Button>
-                    <span className="text-[11px] text-faint">
-                      模型侧工具前缀：mcp__{card.name}__
-                    </span>
-                  </div>
-                  {probeResultLine(card.name)}
-                </div>
-              </Collapsible>
-            );
-          })}
+          <SearchSettingsCard />
+          {BUILTIN_CARDS.map((card) => (
+            <Collapsible key={card.name} title={card.title} summary={card.summary} tone="muted">
+              <div className="space-y-2">
+                <p className="text-[11.5px] leading-relaxed text-muted">{card.desc}</p>
+                <p className="text-[11px] leading-relaxed text-faint">
+                  启停与探测在「已添加 MCP」页签的列表里操作；内置服务的启停状态重启后会保留。
+                </p>
+              </div>
+            </Collapsible>
+          ))}
         </div>
       ) : (
         <>
@@ -576,7 +520,7 @@ export function McpPage() {
               {rows(userServers, false)}
               {userServers.length === 0 && (
                 <p className="text-[11.5px] text-faint">
-                  还没有自己添加的 MCP 服务。点右上角「添加」加一条（或 `codex mcp add` 添加）。
+                  还没有用户级 MCP 服务。点右上角「添加」加一条（或 `codex mcp add` 添加）。
                 </p>
               )}
             </div>
