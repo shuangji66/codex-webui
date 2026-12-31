@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"codexwebui/backend/internal/envpath"
 	"codexwebui/backend/internal/netproxy"
 )
 
@@ -81,7 +82,10 @@ func ChildEnv(codexHome, codexBin string) []string {
 	// 三项覆盖值单独追加，先剔除父进程里的同名项，避免重复。
 	out := filterEnv(os.Environ(), "CODEX_HOME", "PATH", "HOME")
 	out = append(out, "CODEX_HOME="+codexHome)
-	path := os.Getenv("PATH")
+	// PATH 用 envpath.Effective() 而不是裸 os.Getenv：飞牛启动脚本没 export PATH，
+	// 父进程 PATH 为空时直接拼出来会是 "/opt/codex/bin:"，/usr/bin 整个丢掉，
+	// 子进程里 codex 的 shell 工具连 git / rg 都找不到。
+	path := envpath.Effective()
 	if codexBin != "" {
 		path = filepath.Dir(codexBin) + string(os.PathListSeparator) + path
 	}

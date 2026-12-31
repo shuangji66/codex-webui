@@ -26,6 +26,7 @@ import (
 	"codexwebui/backend/internal/codexbin"
 	"codexwebui/backend/internal/codexenv"
 	"codexwebui/backend/internal/conversation"
+	"codexwebui/backend/internal/envpath"
 	"codexwebui/backend/internal/gateway"
 	"codexwebui/backend/internal/gitctl"
 	"codexwebui/backend/internal/history"
@@ -77,6 +78,15 @@ func main() {
 }
 
 func run(debugAddr, dataDir, codexBin, sockPath, baseURL string) error {
+	// 飞牛（fnOS）的 fpk 启动脚本 cmd/main 没有 export PATH，启动器又是空环境 exec，
+	// 于是本进程里根本没有 PATH 变量。Go 的 exec.LookPath 对空 PATH 直接失败
+	// （不会回落到 /bin:/usr/bin），表现为 Git 面板报
+	// `exec: "git": executable file not found in $PATH`、内置终端找不到 bash/sh。
+	// 必须先在**本进程**环境里补一个默认 PATH——只给子进程 cmd.Env 补没用，
+	// exec.Command 解析可执行文件路径读的是本进程的 PATH。
+	// 这是兜底不是异常：不检测、不打日志。
+	envpath.Apply()
+
 	baseURL = normalizeBaseURL(baseURL)
 	// 旧版本在飞牛下默认把数据放在 ${TRIM_PKGVAR}/codex-webui/ 子目录里；现在统一收敛到
 	// ${TRIM_PKGVAR} 根目录。启动时做一次平滑迁移（只搬根目录还没有的条目，绝不覆盖）。

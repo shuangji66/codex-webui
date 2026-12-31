@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"codexwebui/backend/internal/envpath"
 )
 
 // ErrUnsupported 表示当前平台没有实现 PTY。
@@ -100,5 +102,7 @@ func shellEnv(cwd string) []string {
 	if !hasAnyLocale(src) {
 		out = append(out, "LC_CTYPE=C.UTF-8")
 	}
-	return out
+	// 飞牛启动脚本没 export PATH 时，进程里没有 PATH：bash 自己补的是 shell 变量
+	// 且不导出，终端里跑的每条命令都会找不到可执行文件。
+	return envpath.Ensure(out)
 }
