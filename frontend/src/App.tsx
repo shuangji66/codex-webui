@@ -8,13 +8,8 @@ import { RightSidebar } from "./components/right/RightSidebar";
 import { LoginGate } from "./components/settings/LoginGate";
 import { SettingsDrawer, type SettingsTabKey } from "./components/settings/SettingsDrawer";
 import { DirSettingsPage } from "./components/settings/DirSettingsPage";
-import {
-  HooksPage,
-  McpPage,
-  ModelsPage,
-  ProvidersPage,
-  SkillsPage,
-} from "./components/settings/FeaturePages";
+import { HooksPage, McpPage, SkillsPage } from "./components/settings/FeaturePages";
+import { ModelsPage } from "./components/settings/ModelsPage";
 import { BrandMark, IconFolder, IconSparkles, IconTerminal } from "./components/common/Icons";
 import { apiGet } from "./lib/api";
 import { useSidebarCollapsed, setSidebarCollapsed } from "./lib/sidebarCollapsed";
@@ -106,11 +101,6 @@ export function App() {
             {view === "models" && (
               <FeaturePageShell>
                 <ModelsPage />
-              </FeaturePageShell>
-            )}
-            {view === "providers" && (
-              <FeaturePageShell>
-                <ProvidersPage />
               </FeaturePageShell>
             )}
             {view === "mcp" && (

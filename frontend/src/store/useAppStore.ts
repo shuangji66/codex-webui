@@ -26,7 +26,7 @@ import { setFnosAppName } from "../lib/fnos";
 import { pickUsableCwd } from "../lib/fsBrowse";
 import { cleanPath, workspaceFor } from "../lib/workspaces";
 
-export type FeatureView = "chat" | "models" | "providers" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
+export type FeatureView = "chat" | "models" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
 export type RightTab = "files" | "git" | "terminal" | "changes";
 
 export interface AppState {
@@ -46,6 +46,7 @@ export interface AppState {
   // 草稿页的发送参数（未开聊时显示）；工作目录统一取 currentWorkspace
   draftSettings: {
     model: string;
+    modelProvider: string;
     sandbox: string;
     approvalPolicy: string;
     planMode: boolean;
@@ -155,6 +156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   draftSettings: {
     model: "",
+    modelProvider: "",
     sandbox: "workspace-write",
     approvalPolicy: "on-request",
     planMode: false,
@@ -197,6 +199,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         draftSettings: {
           model: saved?.model || st.defaultModel || "",
+          modelProvider: saved?.modelProvider || "",
           sandbox: saved?.sandbox || st.defaultSandbox || s.draftSettings.sandbox,
           approvalPolicy:
             saved?.approvalPolicy || st.defaultApprovalPolicy || s.draftSettings.approvalPolicy,
@@ -345,6 +348,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const res = await apiPost<{ data: Conversation }>("/api/conversations", {
           cwd: s.currentWorkspace,
           model: d.model,
+          modelProvider: d.modelProvider,
           sandbox: d.sandbox,
           approvalPolicy: d.approvalPolicy,
           collaborationMode: d.planMode ? "plan" : "",

@@ -63,6 +63,8 @@ type Deps struct {
 type Server struct {
 	deps Deps
 	mux  *http.ServeMux
+	// rpcOverride 供单测替换 app-server 调用（nil 时走真实 Manager.Client）。
+	rpcOverride func(method string, params any) (json.RawMessage, error)
 }
 
 // New 创建网关服务器。
@@ -84,6 +86,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/rpc", s.handleGenericRPC)
 	s.mux.HandleFunc("/api/models", s.handleModels)
 	s.mux.HandleFunc("/api/providers", s.handleProviders)
+	s.mux.HandleFunc("/api/providers/", s.handleProvidersAction) // /api/providers/{default|models}
 	s.mux.HandleFunc("/api/conversations", s.handleConversations)
 	s.mux.HandleFunc("/api/conversation/", s.handleConversation)
 	s.mux.HandleFunc("/api/fs", s.handleFS)
@@ -491,25 +494,6 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(res)
 }
 
-func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权"})
-		return
-	}
-	c := s.deps.Manager.Client()
-	if c == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "app-server 未启动"})
-		return
-	}
-	res, err := c.Call("modelProvider/list", map[string]any{}, 30*time.Second)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write(res)
-}
-
 // ---- /api/settings ----
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -530,6 +514,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		old := s.deps.Settings.Get()
 		body.AccessPasswordHash = old.AccessPasswordHash
 		body.AccessPasswordSalt = old.AccessPasswordSalt
+		// ProviderModels 由「模型」页的专门接口维护：设置页整份提交时若没带就保留旧值，
+		// 避免设置页保存一次把自定义模型列表清空。
+		if body.ProviderModels == nil {
+			body.ProviderModels = old.ProviderModels
+		}
 		if err := s.deps.Settings.Set(body); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return

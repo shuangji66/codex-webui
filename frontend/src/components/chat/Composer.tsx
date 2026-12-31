@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { APPROVAL_POLICIES, SANDBOX_MODES } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
+import { modelsForProvider, resolveProviderId } from "../../lib/models";
 import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import { IconChevronDown, IconFolder, IconSend, IconStop } from "../common/Icons";
 import { cleanPath, workspaceIndexOf } from "../../lib/workspaces";
@@ -24,6 +25,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const currentWorkspace = useAppStore((s) => s.currentWorkspace);
   const draftSettings = useAppStore((s) => s.draftSettings);
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
   const byThread = useAppStore((s) => s.byThread);
 
   const sendMessage = useAppStore((s) => s.sendMessage);
@@ -39,11 +41,41 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const snapshot = ts?.snapshot;
 
   const curModel = conv ? conv.model || "" : draftSettings.model;
+  // provider 是 thread 级：已建 thread 的会话不能换（codex resume 会拒），所以只允许草稿换。
+  const curProvider = conv
+    ? conv.modelProvider || ""
+    : draftSettings.modelProvider || "";
+  const providerId = resolveProviderId(curProvider, providers?.defaultProviderId);
+  const providerLocked = Boolean(conv?.threadId);
   const curSandbox =
     snapshot?.meta.sandbox || (conv ? conv.sandbox || "" : draftSettings.sandbox) || "workspace-write";
   const curApproval = conv ? conv.approvalPolicy || "" : draftSettings.approvalPolicy || "on-request";
   const curEffort = conv ? conv.effort || "" : "";
   const curReviewer = snapshot?.meta.approvalsReviewer || conv?.approvalsReviewer || "user";
+
+  // 可选模型：内置 OpenAI 用模型目录，自定义提供商用手填的 id 列表。
+  const providerModels = useMemo(
+    () => modelsForProvider(providerId, providers?.data, models),
+    [providerId, providers, models],
+  );
+
+  // 草稿换提供商后，旧模型 id 在新提供商下无效：清成「默认模型」。
+  // 已建 thread 的会话不能换提供商（选择器锁定），这里不动它，避免静默改配置。
+  useEffect(() => {
+    if (conv || !curModel) return;
+    if (providerModels.some((m) => m.id === curModel)) return;
+    setDraftSetting("model", "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerId, providerModels.length]);
+
+  // 当前会话已选的模型若不在列表里（换过提供商 / 改过模型列表），也要把它显示出来，
+  // 否则下拉框会显示成「默认模型」，与实际发送的模型 id 不符。
+  const modelOptions = useMemo(() => {
+    if (curModel && !providerModels.some((m) => m.id === curModel)) {
+      return [...providerModels, { id: curModel, label: `${curModel}（不在当前提供商列表）` }];
+    }
+    return providerModels;
+  }, [providerModels, curModel]);
 
   const currentModelInfo = useMemo(
     () => models.find((m) => m.id === curModel || m.model === curModel) || null,
@@ -79,6 +111,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const onModel = async (v: string) => {
     if (conv) await updateConvSettings({ model: v });
     else setDraftSetting("model", v);
+  };
+  const onProvider = async (v: string) => {
+    if (conv) await updateConvSettings({ modelProvider: v });
+    else setDraftSetting("modelProvider", v);
   };
 
   // 已有会话看记录里的 collaborationMode；草稿页看草稿设置（两者不混用）。
@@ -132,7 +168,23 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       />
 
       <div className="flex flex-wrap items-center gap-1.5 px-1.5 pb-1">
-        {/* 模型 */}
+        {/* 提供商（thread 级，已建 thread 的会话锁定）+ 模型（turn 级，可换） */}
+        <select
+          value={curProvider}
+          onChange={(e) => void onProvider(e.target.value)}
+          disabled={providerLocked}
+          aria-label="提供商"
+          title={providerLocked ? "已开始的会话不能更换提供商（codex 限制）；新建会话可换" : "模型提供商"}
+          className="h-8 max-w-[130px] rounded-[10px] border-0 bg-panel px-2 text-[11.5px] text-muted outline-none transition hover:bg-panel-strong disabled:opacity-50"
+        >
+          <option value="">默认提供商</option>
+          {providers?.data?.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name || p.id}
+            </option>
+          ))}
+        </select>
+
         <select
           value={curModel || ""}
           onChange={(e) => void onModel(e.target.value)}
@@ -140,9 +192,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           className="h-8 max-w-[155px] rounded-[10px] border-0 bg-panel px-2.5 text-[11.5px] font-medium text-ink-2 outline-none transition hover:bg-panel-strong focus:bg-panel-strong"
         >
           <option value="">默认模型</option>
-          {models.map((m) => (
+          {modelOptions.map((m) => (
             <option key={m.id} value={m.id}>
-              {m.displayName || m.id}
+              {m.label}
             </option>
           ))}
         </select>

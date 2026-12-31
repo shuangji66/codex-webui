@@ -86,8 +86,6 @@ function viewTitle(view: string): string {
   switch (view) {
     case "models":
       return "模型";
-    case "providers":
-      return "提供商";
     case "mcp":
       return "MCP 服务器";
     case "skills":

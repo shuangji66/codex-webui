@@ -30,6 +30,10 @@ type Settings struct {
 	AccessPasswordSalt string `json:"accessPasswordSalt,omitempty"`
 	// AllowedRoots 是允许访问的目录围栏（空 = 不限制，本机自托管默认不限制）。
 	AllowedRoots []string `json:"allowedRoots,omitempty"`
+	// ProviderModels 是自定义模型提供商（config.toml 的 [model_providers.*]）的模型 id 列表。
+	// codex 的 model/list 对第三方提供商也只返回内置 GPT 目录（0.180.0 实测），第三方模型
+	// 只能手填 id，存在这里供「模型」页与输入框下拉使用；键是 provider id。
+	ProviderModels map[string][]string `json:"providerModels,omitempty"`
 }
 
 // Store 是 settings.json 的读写包装。

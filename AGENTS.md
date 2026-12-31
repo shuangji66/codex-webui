@@ -103,6 +103,19 @@ frontend/
     **根目录 `/` 一律不采用**：飞牛启动器拉起进程时 cwd 就是 `/`，拿它当工作区等于把整个文件系统交给 codex；
     `workspace.Open` 播种时跳过 `/`，`normalize` 会清掉旧版本写进 `workspaces.json` 的 `/` 条目（并落盘），
     前端 `pickUsableCwd` 同样跳过 `/`（旧版本把它存进过 localStorage）。
+16. **第三方模型的三个协议事实**（0.180.0 实测，改「模型」页时别改回去）：
+    - `model/list` 对**任何** provider 都只返回内置 GPT 目录，不拉网关的 `/models`；`model_catalog_url`
+      也要 codex 自己的 catalog JSON schema（`supported_reasoning_levels`/`shell_type`/…），OpenAI 格式直接解码失败。
+      → 第三方模型 id 只能手填，存 `settings.json` 的 `ProviderModels`，不存 config.toml。
+    - `modelProvider/config/write` 传**不存在的** `providerId` 报 `Unknown provider ID.`（不是新建）；
+      不传 `providerId` 才按名称推导 id 新建（重名自动追加 `-2`）。
+    - provider 是 **thread 级且不可变**：`thread/resume` 换 provider 报
+      `Cannot change this thread's model provider from ... to ... on resume.`。
+      → 只有草稿能换提供商，已建 thread 的会话在 UI 上锁定；`sendConversationMessage` 的 resume 也不传 provider。
+    - 删默认提供商后 `config.toml` 的 `model_provider` 仍指着它，之后所有 `thread/start` 报
+      `Model provider ... not found` → 删除默认提供商必须顺手 `default/set` 回 `openai`。
+    - 密钥写 `experimental_bearer_token`（codex 自己落盘，0600），不用 `env_key`：后者要注入子进程环境且
+      **同时存在时 env_key 优先**（界面填的密钥会静默失效），所以写密钥时顺手清掉 `env_key`。
 
 ## 4. 飞牛与双通道约定
 

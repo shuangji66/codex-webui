@@ -24,7 +24,6 @@ import {
   IconPlug,
   IconPlus,
   IconSearch,
-  IconServer,
   IconSettings,
   IconSparkles,
 } from "../common/Icons";
@@ -89,7 +88,6 @@ export function LeftSidebar({
 
   const features = [
     { key: "models" as const, label: "模型", icon: (size: number) => <IconCpu size={size} /> },
-    { key: "providers" as const, label: "提供商", icon: (size: number) => <IconServer size={size} /> },
     { key: "mcp" as const, label: "MCP 服务器", icon: (size: number) => <IconPlug size={size} /> },
     { key: "skills" as const, label: "技能中心", icon: (size: number) => <IconSparkles size={size} /> },
     { key: "hooks" as const, label: "Hooks", icon: (size: number) => <IconHook size={size} /> },

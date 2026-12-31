@@ -157,6 +157,7 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Cwd               *string `json:"cwd"`
 			Model             *string `json:"model"`
+			ModelProvider     *string `json:"modelProvider"`
 			Effort            *string `json:"effort"`
 			Sandbox           *string `json:"sandbox"`
 			ApprovalPolicy    *string `json:"approvalPolicy"`
@@ -166,6 +167,18 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
 			return
+		}
+		// provider 是 thread 级且 codex 不允许 resume 时改：
+		// "Cannot change this thread's model provider from `x` to `y` on resume."
+		// 所以只有草稿（还没 thread/start）能换，已建 thread 的会话直接拒。
+		if body.ModelProvider != nil && *body.ModelProvider != rec.ModelProvider {
+			if rec.ThreadID != "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": "已开始的会话不能更换提供商（codex 限制）；请新建会话",
+				})
+				return
+			}
+			_ = s.deps.Conversations.Update(id, func(r *conversation.Record) { r.ModelProvider = *body.ModelProvider })
 		}
 		if body.Cwd != nil {
 			if *body.Cwd != "" {
@@ -272,6 +285,9 @@ func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request,
 		}
 	} else {
 		// 已存在的 thread：确保订阅在内存里（否则通知不会累积）。
+		// 不传 modelProvider：resume 时传与 thread 不一致的提供商会报
+		// "Cannot change this thread's model provider from `x` to `y` on resume."，
+		// 而 thread 自己记住的提供商在 resume 后仍然生效（0.180.0 实测）。
 		if s.deps.Manager.Thread(rec.ThreadID) == nil {
 			_, err := s.deps.Manager.ResumeThread(rec.ThreadID, manager.ThreadConfig{
 				Cwd: rec.Cwd, Model: rec.Model, ApprovalPolicy: rec.ApprovalPolicy, Sandbox: rec.Sandbox,

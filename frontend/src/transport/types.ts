@@ -135,6 +135,11 @@ export interface ProviderInfo {
   name?: string;
   canEdit?: boolean;
   baseUrl?: string;
+  // authMode：none / environmentVariable（env_key）/ externallyConfigured（config 里存了密钥）。
+  authMode?: string;
+  envKey?: string;
+  // models 是自定义提供商手填的模型 id（openai 为空：模型来自 model/list 目录）。
+  models?: string[];
 }
 
 export interface ProviderListResponse {
