@@ -11,6 +11,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Item, Turn } from "../../transport/types";
 import { fetchThreadTurns, humanizeTurnsError } from "../../lib/subagentTurns";
+import { agentMessageText } from "../../lib/items";
+import { replyCopyText, turnFinished } from "../../lib/process";
 import { ItemCard } from "../chat/ItemCard";
 import { StateDot } from "../common/StateDot";
 import { IconRefresh } from "../common/Icons";
@@ -69,6 +71,21 @@ export function SubagentPanel({
   }, [running, load]);
 
   const items = useMemo<Item[]>(() => turns.flatMap((t) => t.items), [turns]);
+  /** 每条最终回答该复制的整轮正文（与 MessageList 同口径）；过渡正文与未结束的轮不给。 */
+  const copies = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const turn of turns) {
+      if (!turnFinished(turn)) continue;
+      for (let i = turn.items.length - 1; i >= 0; i -= 1) {
+        const it = turn.items[i];
+        if (it.type !== "agentMessage" || !agentMessageText(it).trim()) continue;
+        const text = replyCopyText(turn, it, true);
+        if (text !== undefined) map.set(it.id, text);
+        break;
+      }
+    }
+    return map;
+  }, [turns]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -111,6 +128,7 @@ export function SubagentPanel({
             key={it.id}
             item={it}
             dense={it.type !== "agentMessage" && it.type !== "userMessage"}
+            copyText={copies.get(it.id)}
           />
         ))}
       </div>

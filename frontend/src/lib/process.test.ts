@@ -6,6 +6,7 @@ import {
   groupTitle,
   hiddenReplyIds,
   isProcessItem,
+  replyCopyText,
   replyDividerIds,
   turnFinished,
   turnOutcome,
@@ -159,6 +160,44 @@ describe("replyDividerIds", () => {
     const t = turn("t1", [agent("a1", "过渡"), cmd("c1", "ls"), agent("a2", "最终")]);
     // 过渡正文被藏掉后只剩一段可见正文 → 不画线。
     expect(replyDividerIds(t, new Set(["a1"])).size).toBe(0);
+  });
+});
+
+describe("replyCopyText", () => {
+  it("只给最后一条有正文的回答，且复制整轮正文输出", () => {
+    const a1 = agent("a1", "先看目录");
+    const a2 = agent("a2", "改好了");
+    const t = turn("t1", [user("u1", "问"), reasoning("r1", "想"), a1, cmd("c1", "ls"), a2]);
+    expect(replyCopyText(t, a1)).toBeUndefined();
+    expect(replyCopyText(t, a2)).toBe("先看目录\n\n改好了");
+  });
+
+  it("一条回复被拆成多块时按空行拼起来", () => {
+    const a1 = agent("a1", "第一段");
+    const a2 = agent("a2", "第二段");
+    const t = turn("t1", [a1, a2]);
+    expect(replyCopyText(t, a2)).toBe("第一段\n\n第二段");
+  });
+
+  it("空白正文不算回复，不占「最后一条」的位置", () => {
+    const a1 = agent("a1", "真正的答案");
+    const t = turn("t1", [a1, agent("a2", "   ")]);
+    expect(replyCopyText(t, a1)).toBe("真正的答案");
+  });
+
+  it("本轮没结束时不给复制", () => {
+    const a1 = agent("a1", "正在改");
+    const t = turn("t1", [a1], "inProgress");
+    expect(replyCopyText(t, a1, false)).toBeUndefined();
+    expect(replyCopyText(t, a1, true)).toBe("正在改");
+  });
+
+  it("过程项（reasoning / 工具）拿不到复制文本", () => {
+    const a1 = agent("a1", "回答");
+    const t = turn("t1", [reasoning("r1", "想"), cmd("c1", "ls"), a1]);
+    expect(replyCopyText(t, t.items[0])).toBeUndefined();
+    expect(replyCopyText(t, t.items[1])).toBeUndefined();
+    expect(replyCopyText(t, a1)).toBe("回答");
   });
 });
 

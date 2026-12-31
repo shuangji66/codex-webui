@@ -8,6 +8,7 @@
 // `dense` 由「过程展示」档位决定（见 lib/viewMode）：简洁 / 标准档为 true（过程项压成
 // 一行、点开看正文），详细档为 false（完整卡片、正文默认铺开）。
 import type { Item } from "../../transport/types";
+import { CopyButton } from "./CopyButton";
 import {
   agentMessageText,
   collabView,
@@ -43,18 +44,21 @@ export function ItemCard({
   streamCommand,
   dense = false,
   streaming = false,
+  /** 这一条是最终回答时该复制的整轮正文（`lib/process.replyCopyText`）；不传就不给复制按钮。 */
+  copyText,
 }: {
   item: Item;
   streamCommand?: string;
   dense?: boolean;
   /** 这一条此刻还在流式增长（思考块据此把摘要跟着最后段落走）。 */
   streaming?: boolean;
+  copyText?: string;
 }) {
   switch (item.type) {
     case "userMessage":
       return <UserMessageCard item={item} />;
     case "agentMessage":
-      return <AgentMessageCard item={item} />;
+      return <AgentMessageCard item={item} copyText={copyText} />;
     case "reasoning":
       return <ThinkingBlock text={reasoningFullText(item)} dense={dense} streaming={streaming} />;
     case "commandExecution":
@@ -123,7 +127,7 @@ function UserMessageCard({ item }: { item: Item }) {
   const text = userMessageText(item);
   const images = userLocalImages(item);
   return (
-    <div className="flex justify-end my-2">
+    <div className="flex flex-col items-end my-2">
       <div className="max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[14px] text-ink whitespace-pre-wrap break-words">
         {text}
         {images.map((p) => (
@@ -132,13 +136,23 @@ function UserMessageCard({ item }: { item: Item }) {
           </div>
         ))}
       </div>
+      {text.trim() !== "" && (
+        <div className="flex items-center gap-1 pr-1 mt-0.5">
+          <CopyButton text={text} label="复制消息" />
+        </div>
+      )}
     </div>
   );
 }
 
-function AgentMessageCard({ item }: { item: Item }) {
+function AgentMessageCard({ item, copyText }: { item: Item; copyText?: string }) {
   const text = agentMessageText(item);
   if (!text.trim()) return null;
+  const actions = copyText && copyText.trim() !== "" && (
+    <div className="flex items-center gap-1 mt-1">
+      <CopyButton text={copyText} label="复制回复" />
+    </div>
+  );
   // Plan 模式产物：<proposed_plan> 块单独渲染。
   const planMatch = text.match(/<proposed_plan>([\s\S]*?)<\/proposed_plan>/);
   if (planMatch) {
@@ -151,12 +165,14 @@ function AgentMessageCard({ item }: { item: Item }) {
           </div>
         )}
         <ProposedPlan text={planMatch[1].trim()} />
+        {actions}
       </div>
     );
   }
   return (
     <div className="md my-3 text-ink text-[15px]">
       <Markdown text={text} />
+      {actions}
     </div>
   );
 }
