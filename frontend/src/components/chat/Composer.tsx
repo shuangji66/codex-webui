@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { APPROVAL_POLICIES, SANDBOX_MODES } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
-import { WorkspacePickerModal } from "../settings/DirSettingsPage";
+import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import { IconFolder, IconSend, IconStop } from "../common/Icons";
 
 // Composer 对齐 ccweb：大圆角卡片（bg-canvas + border-line + shadow-soft）、

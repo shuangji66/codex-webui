@@ -96,6 +96,13 @@ frontend/
     **不要改回 `$HOME/.codex` 当默认 CODEX_HOME**（会造成配置/登录态落到应用数据目录之外，且飞牛包 HOME 不可写时会崩）。
 14. **TRIM_APPNAME 跨包污染**：从 SSH 终端手动启动会继承当前 shell 里别的应用（如 `ClaudeCode`）的
     `TRIM_APPNAME`；`resolveTrimAppName` 在 `TRIM_PKGVAR` 存在时优先取 `TRIM_PKGVAR` 末级目录名作为包名。
+15. **默认工作区是 data-share 目录，不是 `/`**：安装包在 `config/resource` 里声明了 `data-share: Codex`，
+    飞牛把它挂成 `TRIM_DATA_SHARE_PATHS`（`/vol1/@appshare/Codex`，默认已授权给本应用）。
+    `defaultWorkspaceSeed` 的优先级：`settings.defaultCwd` > `CODEXWEBUI_PROJECTS_ROOT` >
+    `TRIM_DATA_SHARE_PATHS` > `/vol1/@appshare/<包名>`（手动启动的兜底）> 进程 cwd。
+    **根目录 `/` 一律不采用**：飞牛启动器拉起进程时 cwd 就是 `/`，拿它当工作区等于把整个文件系统交给 codex；
+    `workspace.Open` 播种时跳过 `/`，`normalize` 会清掉旧版本写进 `workspaces.json` 的 `/` 条目（并落盘），
+    前端 `pickUsableCwd` 同样跳过 `/`（旧版本把它存进过 localStorage）。
 
 ## 4. 飞牛与双通道约定
 

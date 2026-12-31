@@ -87,6 +87,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/conversations", s.handleConversations)
 	s.mux.HandleFunc("/api/conversation/", s.handleConversation)
 	s.mux.HandleFunc("/api/fs", s.handleFS)
+	s.mux.HandleFunc("/api/fs/browse", s.handleFSBrowse)
 	s.mux.HandleFunc("/api/fs/access", s.handleFSAccess)
 	s.mux.HandleFunc("/api/fs/mkdir", s.handleFSMkdir)
 	s.mux.HandleFunc("/api/dirs", s.handleListDirs)

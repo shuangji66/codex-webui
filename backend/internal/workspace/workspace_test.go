@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -69,5 +70,91 @@ func TestProbeWritable(t *testing.T) {
 	}
 	if err := ProbeWritable(filepath.Join(dir, "does-not-exist")); err == nil {
 		t.Fatal("不存在的目录应不可写")
+	}
+}
+
+// 根目录 `/` 不能当种子：进程 cwd 在 `/` 时（飞牛启动器）会把整个文件系统当工作区。
+func TestRootDirNeverSeeded(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(filepath.Join(dir, "w.json"), "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Current(); got == "/" {
+		t.Fatal("根目录不能作为默认工作区")
+	}
+	if entries := s.List(); len(entries) != 0 {
+		t.Fatalf("种子是 / 时不应写入任何工作区，实际 %+v", entries)
+	}
+}
+
+// 旧版本把 `/` 写进了 workspaces.json：读进来时丢掉它，并按 seed 重新播种。
+func TestRootDirPurgedOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "w.json")
+	if err := os.WriteFile(file, []byte(`{"version":1,"current":"/","workspaces":[{"path":"/"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(dir, "share")
+	if err := os.Mkdir(seed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(file, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Current(); got != seed {
+		t.Fatalf("清掉根目录后应回落到 seed %s，实际 %s", seed, got)
+	}
+	for _, e := range s.List() {
+		if e.Path == "/" {
+			t.Fatal("根目录条目应被清掉")
+		}
+	}
+}
+
+// 清掉根目录后要把结果写回文件（否则每次启动都会再清一遍、Current 也每次重新算）。
+func TestRootDirPurgedIsPersisted(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "w.json")
+	if err := os.WriteFile(file, []byte(`{"version":1,"current":"/","workspaces":[{"path":"/"},{"path":"`+dir+`","name":"d"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(file, ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"path": "/"`) {
+		t.Fatalf("根目录条目应被写回清除，实际文件内容: %s", b)
+	}
+}
+
+// 内容没变时不重写文件：数据目录只读时启动也不能因为「归一化写盘」失败。
+func TestOpenDoesNotRewriteWhenClean(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "w.json")
+	s, err := Open(file, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 把文件设为只读，再开一次：内容没变 → 不应写盘 → 不应报错。
+	if err := os.Chmod(file, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(file, 0o600)
+	if _, err := Open(file, dir); err != nil {
+		t.Fatalf("内容未变化时不应写盘: %v", err)
+	}
+	after, _ := os.Stat(file)
+	if after != nil && after.ModTime() != before.ModTime() {
+		t.Fatal("内容未变化时不应重写 workspaces.json")
 	}
 }

@@ -22,6 +22,7 @@ import {
 import { applyEvent, applySnapshot, type ThreadState } from "./threadState";
 import { wsUrl } from "../lib/runtime";
 import { setFnosAppName } from "../lib/fnos";
+import { pickUsableCwd } from "../lib/fsBrowse";
 
 export type FeatureView = "chat" | "models" | "providers" | "mcp" | "skills" | "hooks" | "settings" | "dirs";
 export type RightTab = "files" | "git" | "terminal" | "changes";
@@ -168,7 +169,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set((s) => ({
         draftSettings: {
-          cwd: saved?.cwd || st.defaultCwd || wsCurrent || "",
+          // 候选顺序：上次草稿 → 设置里的 defaultCwd → 当前工作区。
+          // 根目录 `/` 一律跳过（旧版本可能把它存进过 localStorage，见 pickUsableCwd）。
+          cwd: pickUsableCwd(saved?.cwd, st.defaultCwd, wsCurrent),
           model: saved?.model || st.defaultModel || "",
           sandbox: saved?.sandbox || st.defaultSandbox || s.draftSettings.sandbox,
           approvalPolicy:

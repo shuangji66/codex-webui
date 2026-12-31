@@ -156,21 +156,16 @@ func run(addr, dataDir, codexBin, sockPath, baseURL string) error {
 		return fmt.Errorf("打开会话记录失败: %w", err)
 	}
 
-	// 工作区白名单：seed 用默认 cwd 或环境变量。
-	seed := cfg.DefaultCwd
-	if seed == "" {
-		seed = os.Getenv("CODEXWEBUI_PROJECTS_ROOT")
-	}
-	if seed == "" {
-		seed, _ = os.Getwd()
-	}
-	wsStore, err := workspace.Open(filepath.Join(dataDir, "workspaces.json"), seed)
+	// 工作区白名单：seed 是「开箱即用的默认工作区」——飞牛下就是 data-share 挂出来的
+	// /vol1/@appshare/Codex（codex 默认已获授权的那个共享目录），而不是进程 cwd（飞牛启动器
+	// 拉起来时 cwd 是 `/`，把整个文件系统当工作区毫无意义）。
+	appName := resolveTrimAppName()
+	wsStore, err := workspace.Open(filepath.Join(dataDir, "workspaces.json"), defaultWorkspaceSeed(cfg.DefaultCwd, appName))
 	if err != nil {
 		return err
 	}
 
 	// 飞牛目录授权接口（apiscope unix socket）。非飞牛部署也能启动。
-	appName := resolveTrimAppName()
 	trimSock := strings.TrimSpace(os.Getenv("CODEXWEBUI_TRIM_SOCKET"))
 	dirAuth := trimapi.New(trimSock, appName, func() string { return os.Getenv("TRIM_API_TOKEN") })
 
@@ -292,6 +287,69 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// defaultWorkspaceSeed 决定「开箱即用的默认工作区」：workspaces.json 还不存在时用它播种。
+//
+// 优先级：
+//  1. 设置里的 defaultCwd；
+//  2. CODEXWEBUI_PROJECTS_ROOT；
+//  3. 飞牛的 data-share 目录（TRIM_DATA_SHARE_PATHS，如 /vol1/@appshare/Codex）——
+//     安装包在 config/resource 里声明了 `data-share: Codex`，这个共享目录默认就授权给了
+//     本应用，是唯一「不用申请 ACL 就能读写」的用户可见目录，理应是默认工作区；
+//  4. 飞牛部署下 /vol1/@appshare/<包名>（从 SSH 手动启动时没有 TRIM_DATA_SHARE_PATHS 的兜底）；
+//  5. 进程 cwd。
+//
+// **根目录 `/` 一律不采用**：飞牛启动器拉起的进程 cwd 就是 `/`（cmd/main 没有 cd），
+// 拿它当工作区等于把整个文件系统交给 codex。全部候选都不可用时返回 ""（不播种）。
+func defaultWorkspaceSeed(defaultCwd, appName string) string {
+	candidates := []string{
+		defaultCwd,
+		os.Getenv("CODEXWEBUI_PROJECTS_ROOT"),
+	}
+	candidates = append(candidates, fnShareDirs()...)
+	// 只在飞牛部署下补 appshare 兜底：普通 Linux 上 /vol1/@appshare/<名字> 没有意义。
+	if strings.TrimSpace(os.Getenv("TRIM_PKGVAR")) != "" && appName != "" {
+		candidates = append(candidates, filepath.Join("/vol1/@appshare", appName))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, wd)
+	}
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		abs, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		abs = filepath.Clean(abs)
+		if abs == string(filepath.Separator) {
+			continue
+		}
+		if st, err := os.Stat(abs); err == nil && st.IsDir() {
+			return abs
+		}
+	}
+	return ""
+}
+
+// fnShareDirs 取飞牛给本应用挂的 data-share 目录（TRIM_DATA_SHARE_PATHS，冒号分隔，可能多个）。
+//
+// 环境变量只在由飞牛启动器拉起时存在；从 SSH 手动启动拿不到，调用方会继续往下回落。
+func fnShareDirs() []string {
+	raw := strings.TrimSpace(os.Getenv("TRIM_DATA_SHARE_PATHS"))
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(raw, ":") {
+		if p = strings.TrimSpace(p); p != "" && filepath.IsAbs(p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func defaultDataDir() string {

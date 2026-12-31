@@ -8,6 +8,7 @@
 package workspace
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +56,11 @@ type Store struct {
 }
 
 // Open 读取工作区白名单文件。文件不存在时把 seed（若存在）作为首个工作区。
+//
+// seed 是「开箱即用的默认工作区」：飞牛下是 data-share 挂出来的 /vol1/@appshare/<App>，
+// 普通环境是 CODEXWEBUI_PROJECTS_ROOT 或当前目录。**根目录 `/` 不能当种子**：
+// 进程 cwd 落在 `/` 时（飞牛启动器就是这样拉起 cmd/main 的）会把整个文件系统当成工作区，
+// 用户看到的就是一个默认目录 `/`。
 func Open(path, seed string) (*Store, error) {
 	s := &Store{path: path}
 	b, err := os.ReadFile(path)
@@ -64,8 +70,29 @@ func Open(path, seed string) (*Store, error) {
 			return nil, fmt.Errorf("workspace: 解析 %s: %w", path, err)
 		}
 		s.normalize()
+		// 旧版本可能已经把 `/` 写进了 workspaces.json（当时没有挡根目录种子）：清掉并重播。
+		// 归一化改了内容（丢掉根目录条目 / 修正 Current）时要落盘，否则每次启动都再清一遍。
+		// 没改动就不写：只读数据目录下启动仍应能成功。
+		if len(s.cur.Workspaces) == 0 {
+			if abs, ok := seedDir(seed); ok {
+				s.cur = storedFile{
+					Version:    fileVersion,
+					Current:    abs,
+					Workspaces: []storedEntry{{Path: abs, Name: nameOf(abs), LastUsed: time.Now()}},
+				}
+				if err := s.writeLocked(); err != nil {
+					return nil, err
+				}
+				return s, nil
+			}
+		}
+		if cleaned, err := json.MarshalIndent(s.cur, "", "  "); err == nil && !bytes.Equal(bytes.TrimSpace(b), cleaned) {
+			if err := s.writeLocked(); err != nil {
+				return nil, err
+			}
+		}
 	case errors.Is(err, os.ErrNotExist):
-		if abs, ok := existingDir(seed); ok {
+		if abs, ok := seedDir(seed); ok {
 			s.cur = storedFile{
 				Version:    fileVersion,
 				Current:    abs,
@@ -81,12 +108,22 @@ func Open(path, seed string) (*Store, error) {
 	return s, nil
 }
 
+// seedDir 是 existingDir + 「不能是根目录」：根目录永远不能作为默认工作区。
+func seedDir(raw string) (string, bool) {
+	abs, ok := existingDir(raw)
+	if !ok || abs == string(filepath.Separator) {
+		return "", false
+	}
+	return abs, true
+}
+
 func (s *Store) normalize() {
 	seen := make(map[string]bool, len(s.cur.Workspaces))
 	out := make([]storedEntry, 0, len(s.cur.Workspaces))
 	for _, e := range s.cur.Workspaces {
 		p := filepath.Clean(e.Path)
-		if !filepath.IsAbs(p) || seen[p] {
+		// 根目录不是合法工作区（与 Add 的拒绝一致）；旧版本误写进来的条目在这里丢掉。
+		if !filepath.IsAbs(p) || p == string(filepath.Separator) || seen[p] {
 			continue
 		}
 		seen[p] = true

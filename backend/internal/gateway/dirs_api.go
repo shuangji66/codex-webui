@@ -298,6 +298,50 @@ func (s *Server) handleFSAccess(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// handleFSBrowse 列出服务器上的子目录，供「选择工作目录」的目录浏览器使用。
+//
+// 敏感接口（能枚举宿主机目录），因此同样挂 s.authorized；路径不限在工作区白名单内，
+// 否则「把任意目录加为工作区」就无从操作。真正拦住越权的是会话 cwd 的白名单校验，
+// 浏览本身只读。与 /api/fs（右侧栏文件树）的区别：只回目录、带 parent、带 hidden 开关。
+func (s *Server) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权"})
+		return
+	}
+	q := r.URL.Query()
+	p := strings.TrimSpace(q.Get("path"))
+	if p == "" {
+		p = s.defaultBrowsePath()
+	}
+	hidden := false
+	if v := q.Get("hidden"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			hidden = b
+		}
+	}
+	res, err := fsapi.Browse(p, hidden, fsapi.DefaultBrowseLimit)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// defaultBrowsePath 是目录浏览器的起点：当前工作区 → 设置里的默认 cwd → 根目录。
+func (s *Server) defaultBrowsePath() string {
+	if s.deps.Workspaces != nil {
+		if cur := s.deps.Workspaces.Current(); cur != "" {
+			return cur
+		}
+	}
+	if s.deps.Settings != nil {
+		if p := s.deps.Settings.Get().DefaultCwd; p != "" {
+			return p
+		}
+	}
+	return string(filepath.Separator)
+}
+
 // handleFSMkdir 创建一层目录（只收单层名字，禁止分隔符、.、..）。
 func (s *Server) handleFSMkdir(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
@@ -316,18 +360,13 @@ func (s *Server) handleFSMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体非法"})
 		return
 	}
-	name := strings.TrimSpace(body.Name)
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "目录名只能是单层名字"})
-		return
-	}
 	parent := strings.TrimSpace(body.Parent)
 	if !filepath.IsAbs(parent) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "parent 必须是绝对路径"})
 		return
 	}
-	target := filepath.Join(parent, name)
-	if err := os.Mkdir(target, 0o755); err != nil {
+	target, err := fsapi.Mkdir(parent, body.Name)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

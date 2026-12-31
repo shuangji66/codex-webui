@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"codexwebui/backend/internal/authz"
 	"codexwebui/backend/internal/codexbin"
+	"codexwebui/backend/internal/fsapi"
 	"codexwebui/backend/internal/settings"
 	"codexwebui/backend/internal/workspace"
 )
@@ -185,5 +187,90 @@ func TestCodexStatusEndpoint(t *testing.T) {
 	}
 	if st.Installed == nil {
 		t.Fatal("installed 应是空数组而非 null")
+	}
+}
+
+func TestFSBrowseListsDirsAndHonorsHidden(t *testing.T) {
+	s := newTestServer(t)
+	root := t.TempDir()
+	for _, d := range []string{"proj", ".git"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/browse?path="+root, nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse 应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var res fsapi.BrowseResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Path != filepath.Clean(root) || res.Parent != filepath.Dir(filepath.Clean(root)) {
+		t.Fatalf("path/parent 不对: %+v", res)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Name != "proj" {
+		t.Fatalf("应只列非隐藏子目录，实际 %+v", res.Entries)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/fs/browse?path="+root+"&hidden=1", nil)
+	rec2 := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec2, req2)
+	var res2 fsapi.BrowseResult
+	if err := json.Unmarshal(rec2.Body.Bytes(), &res2); err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Entries) != 2 {
+		t.Fatalf("hidden=1 应列出隐藏目录，实际 %+v", res2.Entries)
+	}
+
+	// 路径不存在：400 + error，不 500。
+	req3 := httptest.NewRequest(http.MethodGet, "/api/fs/browse?path="+filepath.Join(root, "nope"), nil)
+	rec3 := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadRequest {
+		t.Fatalf("不存在的目录应 400，实际 %d", rec3.Code)
+	}
+}
+
+// browse 不给 path 时起点是当前工作区（不是根目录）。
+func TestFSBrowseDefaultsToCurrentWorkspace(t *testing.T) {
+	s := newTestServer(t)
+	root := t.TempDir()
+	ws, err := workspace.Open(filepath.Join(t.TempDir(), "workspaces.json"), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.Workspaces = ws
+	_ = os.Mkdir(filepath.Join(root, "inside"), 0o755)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/browse", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse 应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var res fsapi.BrowseResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Path != filepath.Clean(root) {
+		t.Fatalf("默认起点应是当前工作区 %s，实际 %s", root, res.Path)
+	}
+}
+
+func TestFSBrowseRequiresAuth(t *testing.T) {
+	s := newChannelServer(t, "hash", "salt", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/browse?path=/", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("未授权访问 browse 应 401，实际 %d", rec.Code)
 	}
 }

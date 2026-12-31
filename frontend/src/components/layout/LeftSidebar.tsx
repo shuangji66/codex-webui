@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
-import { WorkspacePickerModal } from "../settings/DirSettingsPage";
+import { WorkspacePickerModal } from "../settings/WorkspacePickerModal";
 import type { SettingsTabKey } from "../settings/SettingsDrawer";
 import {
   BrandMark,
