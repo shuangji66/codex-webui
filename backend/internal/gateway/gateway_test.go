@@ -57,6 +57,11 @@ func TestFencePathBlocksOutsideAllowedRoots(t *testing.T) {
 	if _, err := s.fencePath(link); err == nil {
 		t.Fatal("通过软链接越界应拒绝")
 	}
+	// 目标还不存在（EvalSymlinks 会失败）：仍要按最深的已存在祖先解析软链接，
+	// 否则「授权目录里的软链 → 外部目录 / 新子路径」会绕过围栏。
+	if _, err := s.fencePath(filepath.Join(link, "not-created-yet")); err == nil {
+		t.Fatal("通过软链接越界到尚不存在的子路径应拒绝")
+	}
 }
 
 // Settings_UpdateAllowedRoots 是测试辅助：直接写 settings。
@@ -170,6 +175,69 @@ func TestAuthRequiredBlocksUnauthenticated(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// 端口访问（TCP 通道）开启后，所有业务接口都必须先过登录鉴权：
+// 漏掉任何一个（文件树 / 文件写回 / 下载 / Git 操作 / 目录授权）都等于把
+// 宿主文件系统与仓库操作向局域网敞开。这里逐条钉住路由表，新增路由也要补进来。
+func TestTCPChannelRequiresLoginForAllBusinessRoutes(t *testing.T) {
+	s := newTestServer(t)
+	setTCP(t, s, true, testTCPPassword, settings.DefaultTCPPort)
+	tcp := s.ChannelHandler(ChannelTCP, "")
+
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/threads"},
+		{http.MethodGet, "/api/models"},
+		{http.MethodGet, "/api/providers"},
+		{http.MethodGet, "/api/conversations"},
+		{http.MethodGet, "/api/settings"},
+		{http.MethodGet, "/api/skills"},
+		{http.MethodGet, "/api/mcp"},
+		{http.MethodGet, "/api/workspaces"},
+		{http.MethodGet, "/api/history"},
+		{http.MethodGet, "/api/fs/tree?cwd=/tmp"},
+		{http.MethodGet, "/api/fs/search?cwd=/tmp&q=a"},
+		{http.MethodGet, "/api/fs/file?cwd=/tmp&path=a"},
+		{http.MethodGet, "/api/fs/stat?cwd=/tmp&path=a"},
+		{http.MethodPost, "/api/fs/write"},
+		{http.MethodGet, "/api/fs/raw?cwd=/tmp&path=a"},
+		{http.MethodGet, "/api/fs/download?cwd=/tmp&path=a"},
+		{http.MethodGet, "/api/fs/browse"},
+		{http.MethodPost, "/api/fs/access"},
+		{http.MethodPost, "/api/fs/mkdir"},
+		{http.MethodPost, "/api/attachments/upload"},
+		{http.MethodGet, "/api/dirs"},
+		{http.MethodPost, "/api/dirs/remove"},
+		{http.MethodGet, "/api/git/repos?cwd=/tmp"},
+		{http.MethodGet, "/api/git/status?cwd=/tmp"},
+		{http.MethodGet, "/api/git/diff?cwd=/tmp"},
+		{http.MethodGet, "/api/git/show?cwd=/tmp&hash=abc"},
+		{http.MethodGet, "/api/git/log?cwd=/tmp"},
+		{http.MethodGet, "/api/git/branches?cwd=/tmp"},
+		{http.MethodPost, "/api/git/stage"},
+		{http.MethodPost, "/api/git/unstage"},
+		{http.MethodPost, "/api/git/discard"},
+		{http.MethodPost, "/api/git/commit"},
+		{http.MethodPost, "/api/git/checkout"},
+		{http.MethodPost, "/api/git/fetch"},
+		{http.MethodPost, "/api/git/pull"},
+		{http.MethodPost, "/api/git/push"},
+		{http.MethodPost, "/api/git/sync"},
+		{http.MethodGet, "/api/terminals"},
+		{http.MethodGet, "/api/terminal/slots"},
+		{http.MethodGet, "/api/codex/status"},
+		{http.MethodGet, "/api/runtimes/registry"},
+		{http.MethodGet, "/api/search"},
+		{http.MethodGet, "/api/usage"},
+	}
+	for _, rt := range routes {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(rt.method, rt.path, nil)
+		tcp.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s 未登录应 401，实际 %d: %s", rt.method, rt.path, rec.Code, rec.Body.String())
+		}
+	}
+}
 
 // 会话的置顶 / 归档与工作区排序接口：改完要能立刻在列表里读回来。
 func TestConversationPinArchiveAndWorkspaceOrder(t *testing.T) {

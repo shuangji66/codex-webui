@@ -134,12 +134,13 @@ func TestUsageRescan(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("状态码 = %d body=%s", rec.Code, rec.Body.String())
 	}
-	// 同步断言：rescan 起的是后台 goroutine，这里直接走同步 ScanUsageNow 验证扫描本身。
-	if _, err := s.ScanUsageNow(); err != nil {
-		t.Fatal(err)
-	}
-	got := s.usageScannedAt()
-	if got.Files != 1 || got.Messages != 1 {
-		t.Fatalf("扫描状态不对: %+v", got)
+	// rescan 起的是后台 goroutine：等它扫完再断言（不能直接再调同步 ScanUsageNow，
+	// 两次扫描并发写账本 + goroutine 在 TempDir 清理时还在跑）。
+	waitFor(t, func() bool {
+		got := s.usageScannedAt()
+		return !got.Running && got.Files == 1 && got.Messages == 1
+	})
+	if got := s.usageScannedAt(); got.Error != "" {
+		t.Fatalf("扫描报错: %+v", got)
 	}
 }

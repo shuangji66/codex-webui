@@ -114,6 +114,9 @@ func isAncestorDir(parent, child string) bool {
 
 // handleListDirs 返回当前飞牛用户授权给本应用的目录。
 func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	uid, ok := gatewayUID(r)
 	if !ok {
 		writeJSON(w, http.StatusOK, dirsPayload{
@@ -141,6 +144,9 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 
 // handleRemoveDir 撤销一个目录的授权（应用自身目录受保护，不可撤）。
 func (s *Server) handleRemoveDir(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅 POST"})
 		return

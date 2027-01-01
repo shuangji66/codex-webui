@@ -1,7 +1,11 @@
-# 技术选型
+# 技术选型（历史记录）
 
-> 配套 [design.md](design.md)。这里记**定下来的选型**和**实测数据**。
+> 配套 [design.md](design.md)。这里记调研阶段**定下来的选型**和**实测数据**。
 > 实测环境：Debian 12 / x86_64、`@openai/codex@0.180.0`、Go 1.27.5、Node 26.15.1。
+>
+> **现状校正**（后续实现演进，以 [AGENTS.md](../AGENTS.md) 为准）：权限 UI 最终落成
+> 4 档预设（不是两维直出）；历史查询走 `thread/list` + `thread/turns/list`（不扫盘），
+> 另有用量统计单独扫 rollout；托管运行时 11 项；内置 MCP 3 条（浏览器 / Office / 联网搜索）。
 
 ## 1. 已定
 
@@ -11,7 +15,7 @@
 | 前端 | **React 19 + TS + Tailwind v4 + Vite + zustand** | 与 ccweb 同栈 |
 | 与 codex 接入 | **自写 JSON-RPC 2.0 客户端，走 `codex app-server` stdio** | 见 §2 |
 | 进程模型 | **单 app-server 多 thread** | 见 §3 实测 |
-| 权限 UI | **直接暴露两维**（`sandbox` × `approvalPolicy`） | 不压成一维；codex 本来两维 |
+| 权限 UI | 最终实现为 **4 档预设**（内部展开 `sandbox × approvalPolicy × approvalsReviewer`） | 对齐 DSH 的 4 档预设，见 AGENTS.md 坑 22；早期曾倾向两维直出 |
 | 代码来源 | **只参考，不直接拷**，全部重写 | 见 §4 |
 
 ## 2. 为什么自写 JSON-RPC 客户端（而不是用官方 SDK）
@@ -188,10 +192,11 @@ backend/internal/
 
 **注释**：写「为什么」，不写「是什么」（ccweb 的注释风格值得学——每条坑都写清「踩过、别改回去」）。
 
-## 5. 还没定的
+## 5. 当时的待定项（现已落地）
 
-| 项 | 候选 | 状态 |
-|---|---|---|
-| 前端是整体重搭还是只重写协议层 | 倾向：右侧栏 / 布局 / i18n / 终端 / 设置页骨架重写（不拷），协议层全重写 | 待确认 |
-| 历史：走 API vs 扫 rollout jsonl | 倾向走 `thread/list` 等 API（不扫盘） | 待确认（design.md §10.1 待定 3） |
-| 自动化任务 / BOT / 时间线 | 协议没有，要自建（ccweb 的 `schedule` / `bot` / `timeline`） | 待确认做不做 |
+| 项 | 最终结论 |
+|---|---|
+| 前端是整体重搭还是只重写协议层 | 整体重写（React 19 + TS + Vite + Tailwind + zustand），未拷 ccweb 代码 |
+| 历史：走 API vs 扫 rollout jsonl | 会话历史走 `thread/list` / `thread/turns/list`（不扫盘）；「用量统计」页另按开关扫描 rollout（`internal/usagestat`） |
+| 自动化任务 / BOT / 时间线 | 尚未实现（见 README「已知未做」） |
+| 权限 UI | 4 档预设（见 AGENTS.md 坑 22） |

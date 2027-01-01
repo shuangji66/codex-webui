@@ -436,6 +436,23 @@ frontend/
       `Cmd/Ctrl+Enter` 强制插话（空草稿 + 队列非空时把整队插话）。
     - 回归测试：`gateway/queue_test.go`、`thread/events_test.go`（`TestSteerPrunesUnfinishedAgentMessageOnTurnCompleted`）、
       `frontend/src/lib/submission.test.ts`、`frontend/src/store/threadState.test.ts`。
+
+32. **业务接口必须逐个鉴权，开启端口访问先落盘再服务（初步审查修复，2027-01-02）**：
+    - 每个业务 handler 入口都要过 `s.authorized(r)`（或 `s.requireAuth(w, r)`）——`routes()` 里
+      大量路由是直接 `HandleFunc` 注册的，漏掉一个就等于把该能力向局域网敞开（曾漏过
+      `/api/fs/tree|file|write|download|raw|…`、`/api/git/*`、`/api/dirs*`）；
+      `gateway/gateway_test.go` 的 `TestTCPChannelRequiresLoginForAllBusinessRoutes` 逐条钉住路由表，
+      新增业务路由要补进去；
+    - `/api/info` 免鉴权，**不能泄露宿主路径**（`codexBin` 只在 `authorized` 时返回）；
+    - 开启端口访问的顺序是 `bindTCP`（只 bind 校验）→ `Settings.Apply` 落盘密码摘要 →
+      `serveTCP` 开始服务（`tcp.go` / `settings_api.go`）。反过来先 serve 再 Apply 时
+      `Guard` 现读设置拿到的还是旧摘要（首次开启是空 = 免密），会留下免密窗口；
+    - `fencePath` 对不存在的路径用 `evalSymlinksAllowMissing` 解析最深已存在祖先，
+      不能因为 `EvalSymlinks` 失败就回落原路径（软链 + 新子路径会绕过 `AllowedRoots`）；
+    - `mcpAuthStatus` 必须在锁内拷贝 `mcpOAuthPending` 字段（`finishMCPAuth` 在后台 goroutine 写）。
+    - 回归测试：`gateway/gateway_test.go`（`TestTCPChannelRequiresLoginForAllBusinessRoutes`、
+      `TestFencePathBlocksOutsideAllowedRoots`）、`gateway/mcp_api_test.go`。
+
 ## 4. 飞牛与双通道约定
 
 1. **uid 只认 `unix` 通道的 `X-Trim-Userid`**：`ChannelHandler(ChannelUnix, base)` 包装的请求才允许读这个头；
@@ -446,7 +463,8 @@ frontend/
      （单个密码，无用户名；PBKDF2 摘要落盘，登录换会话令牌，会话表落盘 `access_sessions.json`，
      重启不踢人；改密码让旧会话立刻失效）；**只监听 IPv4**（`gateway.TCPListenHost = 0.0.0.0`，
      `net.Listen("tcp4", …)`，别改回双栈 `:port`）；开关/端口/密码/登录有效期（12–72h，默认 24）
-     都在设置页里改，保存时**先真的 bind 一次再落盘**（被占用就 400、不落盘、旧监听不受影响）；
+     都在设置页里改，保存时**先 bind 校验、再落盘、最后才开始服务**（被占用就 400、不落盘、
+     旧监听不受影响；见坑 32）；
    - `debug`（`-addr` / `CODEXWEBUI_DEBUG_ADDR`，默认关闭）：**只绑回环、免访问密码**，
      给本机排障与前端联调用；`gateway.NormalizeDebugAddr` 把非回环地址改写成 `127.0.0.1`，
      `ListenDebug` 再拒一次非回环地址，且请求的 `Host` 必须是回环（防 DNS rebinding）。
@@ -454,7 +472,8 @@ frontend/
    - 登录失败按来源 IP 限流（`authz.LoginLimiter`，5 次 / 15 分钟 → 锁 1 分钟），
      同时最多 2 个并发 PBKDF2 校验（`loginSem`），防止拿到端口的人打满 CPU。
 3. **`/api/info` 免鉴权**（登录页要先读它才知道要不要登录），但如实回 `authRequired` /
-   `authorized` / `authMode`（按通道算）；业务接口一律 `s.authorized(r)` 把关。
+   `authorized` / `authMode`（按通道算），不返回宿主路径等敏感信息；业务接口一律
+   `s.authorized(r)` 把关（回归测试见 `TestTCPChannelRequiresLoginForAllBusinessRoutes`）。
 4. **`/api/settings` 是局部更新**（`settings.Patch`，nil 字段不改）+ **脱敏视图**
    （`settings.Public`：密码只回 `tcpPasswordSet`，摘要/明文永不回传）。前端各设置页
    只发自己改动的字段——整份回发会把「端口访问」那几项一起带上、触发多余的监听调整。

@@ -63,15 +63,14 @@ func (s *Server) TCPStatus() (port int, listening bool, errText string) {
 	return s.tcp.port, s.tcp.ln != nil, s.tcp.lastErr
 }
 
-// ListenTCP 在指定端口上（重新）监听 HTTP 服务（只绑 IPv4）。
+// bindTCP 只在指定端口上 bind（不开始服务、不改监听状态）。
 //
-// 关键取舍：先 bind 新端口，成功后才关掉旧 listener。端口冲突或权限不足时
-// 旧入口继续可用，用户还能从设置页改回去；失败原因记进 TCPStatus。
-// 只关 listener、不关旧 http.Server：已经打开的页面与 WebSocket 不因为换端口
-// 被踢下线（旧连接自然结束），旧 server 记进 retired 等关闭端口访问时统一清理。
-func (s *Server) ListenTCP(port int) error {
+// 拆出它是因为「开启端口访问」必须**先 bind 校验、再落盘访问密码、最后才开始服务**：
+// 直接 ListenTCP 会先开始接请求，而密码摘要还没写进设置（Guard 现读设置，此时
+// 密码为空 = 该通道免密）——新端口会有一小段免密窗口。
+func (s *Server) bindTCP(port int) (net.Listener, error) {
 	if !settings.ValidTCPPort(port) {
-		return fmt.Errorf("gateway: TCP 端口 %d 越界（%d–%d）", port, settings.MinTCPPort, settings.MaxTCPPort)
+		return nil, fmt.Errorf("gateway: TCP 端口 %d 越界（%d–%d）", port, settings.MinTCPPort, settings.MaxTCPPort)
 	}
 	addr := net.JoinHostPort(TCPListenHost, strconv.Itoa(port))
 	ln, err := net.Listen("tcp4", addr)
@@ -79,8 +78,13 @@ func (s *Server) ListenTCP(port int) error {
 		s.tcp.mu.Lock()
 		s.tcp.lastErr = err.Error()
 		s.tcp.mu.Unlock()
-		return fmt.Errorf("gateway: 监听 TCP %s: %w", addr, err)
+		return nil, fmt.Errorf("gateway: 监听 TCP %s: %w", addr, err)
 	}
+	return ln, nil
+}
+
+// serveTCP 接管一个已经 bind 好的 listener：切换监听状态、开始服务并关掉旧 listener。
+func (s *Server) serveTCP(port int, ln net.Listener) {
 	var srv *http.Server
 	srv = &http.Server{
 		Handler:           s.ChannelHandler(ChannelTCP, ""),
@@ -112,6 +116,20 @@ func (s *Server) ListenTCP(port int) error {
 	if oldLn != nil {
 		_ = oldLn.Close()
 	}
+}
+
+// ListenTCP 在指定端口上（重新）监听 HTTP 服务（只绑 IPv4）。
+//
+// 关键取舍：先 bind 新端口，成功后才关掉旧 listener。端口冲突或权限不足时
+// 旧入口继续可用，用户还能从设置页改回去；失败原因记进 TCPStatus。
+// 只关 listener、不关旧 http.Server：已经打开的页面与 WebSocket 不因为换端口
+// 被踢下线（旧连接自然结束），旧 server 记进 retired 等关闭端口访问时统一清理。
+func (s *Server) ListenTCP(port int) error {
+	ln, err := s.bindTCP(port)
+	if err != nil {
+		return err
+	}
+	s.serveTCP(port, ln)
 	return nil
 }
 

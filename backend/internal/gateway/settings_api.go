@@ -112,7 +112,11 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prevPort, prevListening, _ := s.TCPStatus()
-	listened := false
+	// pendingLn 是「先 bind 好、等设置落盘成功后才开始服务」的新 listener。
+	// 不能先 serve 再 Apply：Guard 现读设置里的密码摘要，落盘前摘要还是旧的（首次
+	// 开启时甚至是空 = 免密），新端口会有一小段免密窗口。
+	var pendingLn net.Listener
+	pendingPort := 0
 	disabling := false
 
 	if touchingTCP {
@@ -146,7 +150,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if enabled {
 			if !prevListening || prevPort != port {
-				if err := s.ListenTCP(port); err != nil {
+				ln, err := s.bindTCP(port)
+				if err != nil {
 					// 保存前真的 bind 一次：端口被别的程序占用时直接 400，
 					// 设置不落盘、旧监听也不受影响。
 					writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -154,7 +159,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 					})
 					return
 				}
-				listened = true
+				pendingLn = ln
+				pendingPort = port
 			}
 		} else {
 			// 关闭端口访问：落盘成功后才真正断开（见下面）。
@@ -164,16 +170,16 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 
 	pub, err := s.deps.Settings.Apply(patch)
 	if err != nil {
-		if listened {
-			// 监听已经换到新端口但设置没落盘：把监听退回原状，别让界面与真实状态不一致。
-			if prevListening && prevPort > 0 {
-				_ = s.ListenTCP(prevPort)
-			} else {
-				s.CloseTCP()
-			}
+		// 设置没落盘：关掉刚 bind 的新 listener，旧监听从未被动过。
+		if pendingLn != nil {
+			_ = pendingLn.Close()
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if pendingLn != nil {
+		// 密码摘要（以及其它设置）已经落盘生效，现在才开始接受新端口的请求。
+		s.serveTCP(pendingPort, pendingLn)
 	}
 
 	if disabling && prevListening {

@@ -5,7 +5,7 @@
 // 中文文档里写的是「宋体」「楷体」，替换链走完落到 fontconfig，fontconfig 给出
 // DejaVu Sans（没有中文字形）——整页全是豆腐块（□）。实测一份 .doc 申请表：
 // 引擎报 `missingFonts: []`（它只检查字族名能否解析到*某个*字体），画出来一个字
-// 都认不出。详见 docs/pitfalls/office-preview.md 4.28.3。
+// 都认不出（实测 .doc 申请表整页豆腐块）。
 //
 // 为什么用 Debian 的 fonts-noto-cjk 而不是 npm 上的字体包：
 //   - npm 上的 `noto-serif-sc` 是 **woff2 网页切片**（707 个分片），LibreOffice 不认；

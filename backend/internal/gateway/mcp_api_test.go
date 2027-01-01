@@ -72,7 +72,7 @@ func (f *fakeCodexMCP) call(method string, params any) (json.RawMessage, error) 
 			layers = append(layers, l)
 		}
 		return mustJSON(map[string]any{
-				"config": f.topConfig(),
+			"config": f.topConfig(),
 			"layers": layers,
 		}), nil
 
@@ -438,12 +438,13 @@ func TestMCPOAuthFlowUsesTempPortAndRestoresConfig(t *testing.T) {
 		t.Fatalf("授权响应不对: %+v", start)
 	}
 	// 两个全局键应被临时改写：url 是本次的回调地址，port 是一个空闲端口。
-	if fake.top["mcp_oauth_callback_url"] != "http://nas.local:8787/api/mcp/oauth/callback" {
-		t.Fatalf("应写入本次回调地址: %+v", fake.top)
+	if got, _ := fake.topValue("mcp_oauth_callback_url"); got != "http://nas.local:8787/api/mcp/oauth/callback" {
+		t.Fatalf("应写入本次回调地址: %v", got)
 	}
-	port, _ := fake.top["mcp_oauth_callback_port"].(int)
+	portAny, _ := fake.topValue("mcp_oauth_callback_port")
+	port, _ := portAny.(int)
 	if port <= 0 || port > 65535 {
-		t.Fatalf("应写入一个合法端口: %+v", fake.top["mcp_oauth_callback_port"])
+		t.Fatalf("应写入一个合法端口: %v", portAny)
 	}
 	if fake.loginParams["name"] != "oa" {
 		t.Fatalf("oauth/login 参数不对: %+v", fake.loginParams)
@@ -482,16 +483,16 @@ func TestMCPOAuthFlowUsesTempPortAndRestoresConfig(t *testing.T) {
 			Success bool `json:"success"`
 		}
 		_ = json.Unmarshal(rec.Body.Bytes(), &st)
-		return !st.Pending && st.Success
+		if st.Pending || !st.Success {
+			return false
+		}
+		// 成功状态先于配置恢复写入，继续等收尾把两个键恢复完。
+		urlVal, _ := fake.topValue("mcp_oauth_callback_url")
+		_, hasPort := fake.topValue("mcp_oauth_callback_port")
+		return urlVal == "https://nas.example/api/mcp/oauth/callback" && !hasPort
 	})
-	if fake.top["mcp_oauth_callback_url"] != "https://nas.example/api/mcp/oauth/callback" {
-		t.Fatalf("收尾应恢复原来的 callback_url: %+v", fake.top)
-	}
-	if _, ok := fake.top["mcp_oauth_callback_port"]; ok {
-		t.Fatalf("收尾应删掉临时的 callback_port: %+v", fake.top)
-	}
 	reloaded := false
-	for _, c := range fake.calls {
+	for _, c := range fake.callsCopy() {
 		if c == "config/mcpServer/reload" {
 			reloaded = true
 		}
@@ -633,4 +634,19 @@ func (f *fakeCodexMCP) topConfig() map[string]any {
 		m[k] = v
 	}
 	return m
+}
+
+// topValue / callsCopy 在测试 goroutine 里读 fake 的状态时持锁：
+// OAuth 收尾（finishMCPAuth）在后台 goroutine 里写这些字段。
+func (f *fakeCodexMCP) topValue(key string) (any, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.top[key]
+	return v, ok
+}
+
+func (f *fakeCodexMCP) callsCopy() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
 }

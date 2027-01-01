@@ -1,6 +1,7 @@
 # 飞牛 fnOS 目录授权与部署约定
 
 > 适用：把 `codex-webui` 打包成飞牛 fpk 安装包，或挂在飞牛统一网关下运行。
+> 打包脚本 / 模板在 `packaging/fnos/`（本地维护、不入库）；代码侧约定见根目录 [AGENTS.md](../AGENTS.md)。
 
 ## 1. 声明 scope（`config/resource`）
 
@@ -30,7 +31,7 @@
 - 前端所有请求走 `apiUrl()` / `wsUrl()`，读取后端往 `index.html` 注入的 `<base href>`。`unix` 通道注入 `<base href="{baseURL}/">`（比如环境变量是 `/app/CodexWebUI` 就注入 `/app/CodexWebUI/`），`tcp` 通道注入 `<base href="/">`。
 - **裸前缀不 301**：飞牛网关把凭据放在 query（`?token=…`）里，301 会丢 query。
 - **token 现读**：后端每次调飞牛 apiscope socket 都重新 `os.Getenv("TRIM_API_TOKEN")`（重装应用后 token 会变），绝不落盘、绝不下发浏览器。
-- **应用自身目录不可撤**：二进制所在目录及其安装根、数据目录（默认 `TRIM_PKGVAR/codex-webui`）、`CODEX_HOME` 设为 `protected`，撤销接口同时拒绝这些目录本身、它们的祖先与它们的子目录（含根 `/`）。
+- **应用自身目录不可撤**：二进制所在目录及其安装根、数据目录（默认 `${TRIM_PKGVAR}`）、`CODEX_HOME` 设为 `protected`，撤销接口同时拒绝这些目录本身、它们的祖先与它们的子目录（含根 `/`）。
 - **默认数据目录统一为 `${TRIM_PKGVAR}`**（飞牛包数据根目录，不再套 `codex-webui/` 子目录）；非飞牛环境才回落到 `$XDG_DATA_HOME/codex-webui` 或 `~/.local/share/codex-webui`。
 - 飞牛部署下，`${TRIM_PKGVAR}` 目录内容布局如下（所有运行时数据都收敛在这一个目录里）：
 
@@ -39,11 +40,17 @@
     settings.json           # 应用设置（含默认权限、模型等）
     conversations.json      # 本地 conversation id ↔ thread id 映射表
     workspaces.json         # 工作区白名单
+    access_sessions.json    # 端口访问登录会话表（存令牌 SHA-256）
+    message_queues.json     # 本地排队消息（重启后暂停，由用户恢复）
     app.pid                 # 启动脚本 pid 文件
     app.sock                # unix socket 监听文件
     codex-webui.log         # 进程标准输出/错误日志
+    uploads/                # 输入框上传的附件（内容 sha256 前缀命名）
     codex-home/             # CODEX_HOME（config.toml、登录态 auth.json、SQLite state、rollout 会话）
     codex/versions/<ver>/   # 「部署」页下载的托管 codex 版本（含完整 vendor 树）
+    runtime/                # 「设置 → 运行时」托管的 Node/Python/浏览器/Office/字体（bin/ 是稳定命令目录）
+    clitool/                # 可选 CLI（gh / glab / lark-cli / dws / wecom-cli）
+    usage/                  # 「用量」页的 token 账本
   ```
 
   同时子进程的 `HOME` 也被指到 `${TRIM_PKGVAR}`（避免往 `/home/<App>` 或别处写缓存/配置）。
@@ -64,14 +71,14 @@
 
 ### 「飞牛未注入 TRIM_API_TOKEN」
 原因（二选一）：
-1. 包的 `config/resource` 没声明 `"api-scope": ["trim.file.userAccess"]`（只写了 `data-share`）——飞牛不会给未声明 scope 的包发 token。**改法**：在 `config/resource` 补上 `api-scope`（本仓库模板见 `packaging/fnos/config/resource`），然后用有权限的账号在飞牛应用中心「停用 → 启用」该应用（重新拉起 `cmd/main` 时注入 token）。**单纯重启二进制拿不到 token，必须由飞牛启动器拉起**。
+1. 包的 `config/resource` 没声明 `"api-scope": ["trim.file.userAccess"]`（只写了 `data-share`）——飞牛不会给未声明 scope 的包发 token。**改法**：在 `config/resource` 补上 `api-scope`（本机打包模板在 `packaging/fnos/config/resource`，`packaging/` 不入库），然后用有权限的账号在飞牛应用中心「停用 → 启用」该应用（重新拉起 `cmd/main` 时注入 token）。**单纯重启二进制拿不到 token，必须由飞牛启动器拉起**。
 2. 应用是由 SSH / 手动 `nohup ./bin/codex-webui` 拉起的，而不是飞牛 `cmd/main` 拉起的——手动进程不会继承飞牛注入的 token。
 
 ### `WARNING: could not create PATH aliases: Permission denied` + app-server 启动 EOF
 - **根因**：应用包用户在 `/etc/passwd` 里的家目录是 `/home/<App>`，但 `/home/<App>` 在 NAS 上**不存在**，`/home` 归 root 不可写。codex 默认 `CODEX_HOME = $HOME/.codex`，往那里建 SQLite 状态库失败：
   `Error: failed to initialize sqlite state runtime under /home/Codex/.codex: Permission denied`，app-server 直接退出。
 - **代码层修复**：`codexenv.ResolveHome` 自动检测默认 `$HOME/.codex` 是否可写（落临时文件探测），不可写时自动回落到 `<数据目录>/codex-home`，并通过 `EnvProvider` 传给 app-server 与 `codex login` 子进程（彻底消除警告与 SQLite 崩溃）。
-- **包启动脚本加固**：`cmd/main` 里也显式设 `HOME="$TRIM_PKGVAR/home"`、`CODEX_HOME="$TRIM_PKGVAR/home/.codex"` 双保险。
+- **包启动脚本加固**：`cmd/main` 里也显式设 `HOME="$TRIM_PKGVAR"`、`CODEX_HOME="$TRIM_PKGVAR/codex-home"` 双保险（与 `main.go` 的 `resolveDataCodexHome` 保持一致）。
 
 ### 切换版本后「生效版本」与「运行中的版本」不一致
 - **代码层修复**：`/api/codex/active` 现在**立即执行热重启**（`Manager.Restart` 先起新进程并完成 `initialize` 握手，成功后再关掉旧进程；新进程起不来则回滚 `active` 指针并保留旧进程继续服务，界面不会掉到离线）。

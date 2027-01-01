@@ -18,7 +18,8 @@
 // 自带的 bwrap 提供（见 codexbin），不需要面板再装一份。
 //
 // **自定义运行时暂不做**：ccweb 那套「模型下载 + runtime_register 落位」需要
-// 配套的 MCP 工具与审批链路，codex-webui 目前没有内置 MCP 服务，先不引入。
+// 配套的 MCP 工具与审批链路，codex-webui 目前还没有对应的 MCP 工具（内置的
+// codexwebui-browser / -office / -web 三条服务不提供运行时注册），先不引入。
 package gateway
 
 import (

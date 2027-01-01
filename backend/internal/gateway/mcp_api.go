@@ -1088,18 +1088,29 @@ func (s *Server) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 // mcpAuthStatus 处理 GET /api/mcp/auth/status?loginId=...：前端轮询授权结果。
 func (s *Server) mcpAuthStatus(w http.ResponseWriter, r *http.Request) {
 	loginID := strings.TrimSpace(r.URL.Query().Get("loginId"))
+	// 字段必须在持锁时拷出来：收尾（finishMCPAuth）在后台 goroutine 里写同一个
+	// pending 结构，解锁后再读 cur.Done / cur.Error 就是数据竞争。
 	s.mcpOAuth.mu.Lock()
 	cur := s.mcpOAuth.cur
+	var curLoginID, curName, curErr string
+	var done, success bool
+	if cur != nil {
+		curLoginID = cur.LoginID
+		curName = cur.Name
+		curErr = cur.Error
+		done = cur.Done
+		success = cur.Success
+	}
 	s.mcpOAuth.mu.Unlock()
-	if cur == nil || (loginID != "" && cur.LoginID != "" && cur.LoginID != loginID) {
+	if cur == nil || (loginID != "" && curLoginID != "" && curLoginID != loginID) {
 		writeJSON(w, http.StatusOK, map[string]any{"pending": false, "success": false, "error": "这次授权已失效（可能已结束或应用重启过）"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pending": !cur.Done,
-		"success": cur.Done && cur.Success,
-		"error":   cur.Error,
-		"name":    cur.Name,
+		"pending": !done,
+		"success": done && success,
+		"error":   curErr,
+		"name":    curName,
 	})
 }
 

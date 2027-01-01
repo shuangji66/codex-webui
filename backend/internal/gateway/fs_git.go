@@ -108,10 +108,7 @@ func (s *Server) fencePath(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	real := abs
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		real = r
-	}
+	real := evalSymlinksAllowMissing(abs)
 	roots := s.deps.Settings.Get().AllowedRoots
 	if len(roots) == 0 {
 		return real, nil
@@ -122,6 +119,28 @@ func (s *Server) fencePath(raw string) (string, error) {
 		}
 	}
 	return "", errForbiddenPath
+}
+
+// evalSymlinksAllowMissing 解析路径里的符号链接；目标可能还不存在时，把最深已存在
+// 祖先解析掉再把剩余分量拼回去。直接对不存在的路径 EvalSymlinks 会失败并回落到
+// 原路径，那样「授权目录里的软链 → 外部目录 / 还不存在的子路径」就会绕过围栏。
+func evalSymlinksAllowMissing(abs string) string {
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	cur := filepath.Clean(abs)
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{real}, tail...)...)
+		}
+	}
 }
 
 func (s *Server) openFsRoot(w http.ResponseWriter, r *http.Request) (*fsapi.Root, bool) {
@@ -142,6 +161,9 @@ func (s *Server) openFsRoot(w http.ResponseWriter, r *http.Request) (*fsapi.Root
 
 // handleFsTree 列出工作区内的一层目录（懒加载的树每次只请求一层）。
 func (s *Server) handleFsTree(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	root, ok := s.openFsRoot(w, r)
 	if !ok {
 		return
@@ -161,6 +183,9 @@ func (s *Server) handleFsTree(w http.ResponseWriter, r *http.Request) {
 
 // handleFsSearch 是文件页顶部的搜索：按名字/相对路径子串在工作区里找。
 func (s *Server) handleFsSearch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	root, ok := s.openFsRoot(w, r)
 	if !ok {
 		return
@@ -175,6 +200,9 @@ func (s *Server) handleFsSearch(w http.ResponseWriter, r *http.Request) {
 
 // handleFsFile 返回文本预览；超大文件截断，二进制文件只返回元数据。
 func (s *Server) handleFsFile(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	root, ok := s.openFsRoot(w, r)
 	if !ok {
 		return
@@ -198,6 +226,9 @@ func (s *Server) handleFsFile(w http.ResponseWriter, r *http.Request) {
 
 // handleFsStat 只回路径是否存在、是否目录、多大。
 func (s *Server) handleFsStat(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	root, ok := s.openFsRoot(w, r)
 	if !ok {
 		return
@@ -235,6 +266,9 @@ const maxFsWriteBody = fsapi.MaxWriteBytes*6 + 64<<10
 //
 // expected_mtime_ms 必填且必须与磁盘现状一致——磁盘被别人改过就 409。
 func (s *Server) handleFsWrite(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	var req struct {
 		Cwd             string  `json:"cwd"`
 		Path            string  `json:"path"`
@@ -318,6 +352,9 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 // handleFsDownload 下载工作区里的文件（原样流式）或目录（打包成 zip）。
 func (s *Server) handleFsDownload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	root, ok := s.openFsRoot(w, r)
 	if !ok {
 		return
@@ -401,6 +438,9 @@ var allowedRawTypes = map[string]bool{
 
 // handleFsRaw 返回图片 / PDF 原始字节，供 <img>/<iframe> 预览。
 func (s *Server) handleFsRaw(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	root, ok := s.openFsRoot(w, r)
 	if !ok {
 		return
@@ -608,6 +648,9 @@ func writeGitError(w http.ResponseWriter, err error) {
 
 // handleGitRepos 列出工作区内的 Git 仓库，供 Git 面板的仓库切换用。
 func (s *Server) handleGitRepos(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	cwd, ok := s.gitCwd(w, r)
 	if !ok {
 		return
@@ -662,6 +705,9 @@ func (s *Server) withEnclosingRepo(enclosing, scanRoot string, repos []gitctl.Re
 
 // handleGitStatus 返回 Git 面板快照；不是仓库时返回 is_repo=false。
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
 		return
@@ -676,6 +722,9 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 
 // handleGitDiff 返回工作区或索引侧的补丁。
 func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
 		return
@@ -691,6 +740,9 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 
 // handleGitShow 返回一次提交的详情（元数据 + 补丁）。
 func (s *Server) handleGitShow(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
 		return
@@ -705,6 +757,9 @@ func (s *Server) handleGitShow(w http.ResponseWriter, r *http.Request) {
 
 // handleGitLog 返回一页提交历史（count/skip 翻页，branch 只看某个分支）。
 func (s *Server) handleGitLog(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
 		return
@@ -723,6 +778,9 @@ func (s *Server) handleGitLog(w http.ResponseWriter, r *http.Request) {
 
 // handleGitBranches 返回分支清单（本地 + 远程）。
 func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
 		return
@@ -737,6 +795,9 @@ func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
 
 // handleGitStage 暂存单个文件或全部（path 为空）。
 func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	req, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -750,6 +811,9 @@ func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
 
 // handleGitUnstage 取消暂存单个文件或全部。
 func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	req, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -763,6 +827,9 @@ func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 
 // handleGitDiscard 丢弃一个已跟踪文件的工作区改动。
 func (s *Server) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	req, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -776,6 +843,9 @@ func (s *Server) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
 
 // handleGitCommit 提交已暂存内容（沿用用户 git 身份）。
 func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	req, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -789,6 +859,9 @@ func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
 
 // handleGitCheckout 切换本地分支。
 func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	req, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -802,6 +875,9 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 
 // handleGitFetch 只更新远程追踪引用，让面板能算出 behind。
 func (s *Server) handleGitFetch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	_, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -815,6 +891,9 @@ func (s *Server) handleGitFetch(w http.ResponseWriter, r *http.Request) {
 
 // handleGitPull 只做 fast-forward pull。
 func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	_, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -828,6 +907,9 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 
 // handleGitPush 推送当前分支（支持 set_upstream / force_with_lease）。
 func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	req, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return
@@ -847,6 +929,9 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 
 // handleGitSync 先 pull --ff-only 再 push。
 func (s *Server) handleGitSync(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w, r) {
+		return
+	}
 	_, cwd, ok := s.decodeGitReq(w, r)
 	if !ok {
 		return

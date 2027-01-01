@@ -242,6 +242,18 @@ func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requireAuth 是给 handler 用的鉴权守卫：未授权时写 401 并返回 false。
+//
+// 业务接口一律先过它（或等价的 s.authorized 判断）：TCP 端口访问通道开启后，
+// 没带有效登录会话令牌的请求必须被挡在门外。
+func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request) bool {
+	if s.authorized(r) {
+		return true
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权"})
+	return false
+}
+
 // authorized 判断请求在该通道上是否被授权。
 //
 // 规则全在 authz.Guard 里：unix socket 与调试通道免访问密码（前置网关已验登录态 /
@@ -282,7 +294,6 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"channel":      string(ch),
 		"baseUrl":      s.effectiveBase(r),
 		"trimApp":      s.deps.TrimApp,
-		"codexBin":     s.deps.Manager.BinaryInUse(),
 		// 端口访问的真实状态，供「设置 → 访问」显示「监听中 / 监听失败」。
 		"tcpPort":      tcpPort,
 		"tcpListening": tcpListening,
@@ -291,6 +302,11 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		// 「这条会话走的是免密调试入口」。空串 = 调试模式没开。
 		"debugAddr":      debugAddr,
 		"debugListening": debugListening,
+	}
+	// 运行中的 codex 二进制路径只给已授权请求：/api/info 免鉴权，不能把宿主路径
+	// 泄露给未登录访客（前端也不需要它，界面规则本来就不展示文件系统路径）。
+	if s.authorized(r) {
+		info["codexBin"] = s.deps.Manager.BinaryInUse()
 	}
 	writeJSON(w, http.StatusOK, info)
 }
